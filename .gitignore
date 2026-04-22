@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Deep Learning Artifacts
+data/
+checkpoints/
+*.pt
+*.ckpt

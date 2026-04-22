@@ -4,14 +4,25 @@ Models and archetypes (datasets) defined for each of the architectures. To allow
 
 ## Libraries
 PyTorch
-PyTorch Lightning (to easily setup training/validation/testing):
+Lightning (PyTorch Lightning package, used for training/validation/testing)
+TorchMetrics
+Marimo
 - [Training](https://lightning.ai/docs/pytorch/stable/model/train_model_basic.html)
 
 
 ## Architecture
 
 ### Models
-The models module contains the definitions for each deep learning architecture. They follow the standard PyTorch Lightning format, with a `training_step`, `validation_step`, and `test_step` method. Each model takes in a dataset in the format of a .pt file containing a list of tuples, where each tuple contains a 1D vector of size N and a binary label (0 or 1). The models are trained to predict the binary label for each vector.
+The models module contains the definitions for each deep learning architecture. They follow the standard PyTorch Lightning format, with a `training_step`, `validation_step`, and `test_step` method.
+
+Current baseline structure:
+* `models/base.py` defines a shared `ArchetypeModel` base class with:
+    * standardized BCE-with-logits loss
+    * standardized AdamW optimizer
+    * shared train/val/test accuracy logging via TorchMetrics
+* `models/mlp.py` defines the MLP baseline on top of that base class.
+
+Each model takes in a dataset in the format of a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a binary label (0 or 1).
 
 ### Translation
 The translation module is responsible for converting each archetype into a format that can be used by each model.
@@ -19,7 +30,8 @@ Each file contains:
 * a function to translate the dataset for the archetype into a format that can be used by the model
     * the function takes in the path to the dataset and the path to save the translated dataset to
     * the function loads the dataset, translates it into a format that can be used by the model, and saves it to the specified path
-    * the format of the saved dataset is a .pt file containing a list of tuples, where each tuple contains a 1D vector of size N=64 and a binary label (0 or 1)
+    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a binary label (0 or 1)
+    * for `to_mlp_example.py`, feature dimensionality is validated against `config.data.input_dim`
 
 ### Data Generation
 The data generation module is responsible for procedurally generating the dataset for each model. 
@@ -28,17 +40,23 @@ Each file contains:
 * a function to procedurally generate the dataset for the archetype
     * the function takes in the number of samples to generate and the path to save the generated dataset to
     * the function generates the dataset and saves it to the specified path
-    * the format of the saved dataset is a .pt file containing a list of tuples, where each tuple contains a 1D vector of size N=64 a binary label (0 or 1), and a label for the vector stating what type of data it is (an enum specified in `data_generation/labels.py`)
+    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N, a binary label (0 or 1), and a label for the vector stating what type of data it is (an enum specified in `data_generation/label.py`)
+
+Current MLP example generator behavior:
+* generated vectors are unscaled and unshifted
+* labels are derived from a noisy split-sum signal
+* sampling is deterministic by seed + index
 
 ### Data
-The data module contains the datasets for each archetype. Each dataset contains a 1D vector of size N=64 and a binary label (0 or 1), with a type for the vector stating what type of data it is. The label is one of the following enums:
+The data module contains the datasets for each archetype. Each dataset contains a 1D vector of size N and a binary label (0 or 1), with a type for the vector stating what type of data it is. The label is one of the following enums:
 ```python
 class Label(Enum):
-    SEQUENTIAL = 0
-    SPATIAL = 1
-    RELATIONAL = 2
-    TRANSFORMER = 3
-    MATHEMATICAL = 4
+    DEFAULT = 0
+    SEQUENTIAL = 1
+    SPATIAL = 2
+    RELATIONAL = 3
+    TRANSFORMER = 4
+    MATHEMATICAL = 5
 ```
 
 ### Evaluation
@@ -49,24 +67,149 @@ The evaluation module is used to assess the performance of each model on each ar
 * all models on a single archetype
 * all models on all archetypes
 
+Current implementation note: only the `mlp` + `mlp_example` pair is fully implemented; other model/archetype combinations are currently returned as skeleton placeholders (`status=skipped`).
+
+Evaluator implementation details:
+* uses a Lightning `DataModule` for split + dataloaders
+* dataloader workers are controlled by `config.data.num_workers`
+* enforces global model budgets before training:
+    * `config.budget.max_layers`
+    * `config.budget.max_parameters`
+
 ### Notebooks
-Marimo notebooks are included for each archetype, which include visualizations of the data and the model's performance on the archetype. They are used to analyze the performance of each model on each archetype and to gain insights into the strengths and weaknesses of each model to refine the models and archetypes for future iterations.
+Marimo notebooks are included for each archetype and are intended as an interactive development surface, not just reporting artifacts.
+
+Recommended uses in this repo:
+* rapid data sanity checks (shape/range/label balance) after editing generators/translators
+* data visualization (histograms, distributions, label-balance plots, trend plots)
+* exploratory data analysis with matplotlib and quick statistical inspection
+* interactive what-if analysis with UI controls (for example, noise/sample sliders)
+* model smoke tests (forward pass and output shape checks) before full training runs
+* config validation (confirm notebook behavior follows `config.py` values)
+* reproducibility checks (seeded generation and deterministic sample inspection)
+* quick experiment loops (for example, noise sweeps and small parameter sensitivity checks) before running full evaluator matrix jobs
+* side-by-side ablation comparisons (for example, hidden-dimension configurations)
+* lightweight performance diagnostics (parameter count and forward-latency proxies)
+* threshold and calibration diagnostics for classification behavior
+* shareable experiment reports via HTML export for reviews/meetings
+
+Suggested workflow:
+1. Edit model/data code in Python modules.
+2. Use the Marimo notebook to validate local assumptions quickly and generate exploratory plots.
+3. Run `evaluation.archetype_eval` from CLI for full train/val/test metrics.
+
+Common notebook experiments:
+* visualize input distributions and class balance
+* sweep one parameter at a time (`noise_std`, sample size, hidden dimensions)
+* compare two model configurations side-by-side (quality/cost trade-off)
+* run threshold sensitivity diagnostics for classifier behavior
+* compare quick proxy metrics before committing to full training runs
+
+Dataset-size comparison demo (in `notebooks/mlp_example.py`):
+* set a min size, max size, and step
+* run the size sweep section to execute evaluator runs for each size
+* review the generated table (`num_samples`, `test_acc`, `test_loss`)
+* inspect the plotted trend: dataset size vs metrics
+
+How to interpret the plot:
+* if `test_acc` increases and stabilizes as size grows, additional data is helping and then saturating
+* if `test_loss` decreases then plateaus, the current model may be near its capacity under this setup
+* if curves are noisy across nearby sizes, increase epochs or run multiple seeds and compare averages
+* use this as a planning tool for choosing sample sizes before expensive full-matrix runs
+
+Run Marimo for this notebook:
+```bash
+uv run marimo edit notebooks/mlp_example.py
+```
+
+If matplotlib is not yet installed in your environment:
+```bash
+uv add matplotlib
+```
+
+Export notebook output (optional):
+```bash
+uv run marimo export html notebooks/mlp_example.py -o notebooks/mlp_example.html
+```
 
 ## Parameters
-The following parameters/hyperparameters are standardized across all archetypes and the evaluation:
-* `N = 64`: the size of the input vector
+The following parameters/hyperparameters are standardized across all archetypes and the evaluation. Currently, this set is incomplete and the defaults are placeholders.
+* `N` (input size): controlled by `config.data.input_dim` (default: 64)
+* `batch_size`: controlled by `config.data.batch_size` (default: 32)
+* `num_workers`: controlled by `config.data.num_workers` (default: 4)
+* `max_epochs`: controlled by `config.training.max_epochs` (default: 5)
+* global parameter budget: `config.budget.max_parameters` (default: 50,000)
+* global layer budget: `config.budget.max_layers` (default: 5)
+* MLP-specific hidden architecture: `config.mlp.hidden_dims` (default: `(64, 64)`)
+* MLP-specific dropout: `config.mlp.dropout` (default: `0.1`)
 
 ## Getting it to run
-Install the following dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
+Install dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
 ```bash
 uv sync
-uv add marimo
 # activate venv
 .venv\Scripts\activate
 # OR Linux/MacOS: source .venv/bin/activate
 ```
 
-Run the project with
+Environment notes:
+* This project currently targets Python `>=3.12`.
+* `pyproject.toml` is configured to pull `torch`, `torchvision`, and `torchaudio` from the CUDA 12.1 PyTorch index via UV sources.
+
+### Optional: Generate + Translate MLP Example Data
+Generate the raw MLP example dataset:
 ```bash
-uv run main.py (TODO: add arguments?)
+uv run python -m data_generation.mlp_example_gen
 ```
+
+Translate it to the model-ready format:
+```bash
+uv run python -m translation.to_mlp_example
+```
+
+### Run Evaluation
+Run a single model on a single archetype:
+```bash
+uv run python -m evaluation.archetype_eval --model mlp --archetype mlp_example
+```
+
+Run a single model on all archetypes:
+```bash
+uv run python -m evaluation.archetype_eval --model mlp --archetype all
+```
+
+Run all models on a single archetype:
+```bash
+uv run python -m evaluation.archetype_eval --model all --archetype mlp_example
+```
+
+Run all models on all archetypes:
+```bash
+uv run python -m evaluation.archetype_eval --model all --archetype all
+```
+
+Useful options:
+```bash
+uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --num-samples 2048 --force-regenerate
+```
+
+Trainer behavior:
+* Early stopping monitors `val_loss`.
+* Best-checkpoint evaluation is enabled (`ckpt_path="best"`).
+* Checkpoints are written under the `checkpoints/` directory.
+
+### Run Main Entry Point
+Run the evaluator entry point:
+```bash
+uv run python -m evaluation.archetype_eval
+```
+
+If you specifically want to run the current top-level `main.py` placeholder:
+```bash
+uv run python main.py
+```
+
+### TODO: Experiment Automation
+- [ ] Create a run_experiments.sh script to automate interval testing for dataset sizes.
+
+- [ ] The script should loop over the --num-samples argument (e.g., from 1000 to 5000) and save the evaluation outputs to a central CSV or logs folder so we can plot performance vs. dataset size.

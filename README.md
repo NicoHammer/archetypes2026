@@ -49,6 +49,9 @@ The evaluation module is used to assess the performance of each model on each ar
 * all models on a single archetype
 * all models on all archetypes
 
+### Notebooks
+Marimo notebooks are included for each archetype, which include visualizations of the data and the model's performance on the archetype. They are used to analyze the performance of each model on each archetype and to gain insights into the strengths and weaknesses of each model to refine the models and archetypes for future iterations.
+
 ## Parameters
 The following parameters/hyperparameters are standardized across all archetypes and the evaluation:
 * `N = 64`: the size of the input vector

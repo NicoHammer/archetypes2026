@@ -11,8 +11,11 @@ from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset, random_split
 
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
+from data_generation.kan_gen import generate_kan_dataset
 from models.mlp import MLP
+from models.kan import KAN
 from translation.to_mlp_example import translate_mlp_example_dataset
+from translation.to_kan import translate_kan_dataset
 from config import config
 
 import warnings
@@ -31,7 +34,10 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
-SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example")}
+SUPPORTED_MODEL_ARCHETYPE = {
+    ("mlp", "mlp_example"),
+    ("kan", "mathematical"),
+}
 
 
 class TupleDataset(Dataset):
@@ -206,6 +212,17 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
         )
 
+    # TODO: move to config
+    if model_name == "kan":
+        return KAN(
+            input_dim=config.data.input_dim,
+            hidden_dims=(32, 32),
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+            grid_size=5,
+            spline_order=3,
+        )
+
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
 
@@ -228,6 +245,24 @@ def _ensure_translated_dataset(
             translate_mlp_example_dataset(
                 source_path=raw_path, target_path=translated_path
             )
+
+        return translated_path
+
+    if archetype == "mathematical":
+        raw_path = data_dir / "kan_raw.pt"
+        translated_path = data_dir / "kan.pt"
+
+        if force_regenerate or not raw_path.exists():
+            generate_kan_dataset(
+                num_samples=num_samples,
+                save_path=raw_path,
+                x_dim=1,
+                y_dim=1,
+                result_dim=1,
+            )
+
+        if force_regenerate or not translated_path.exists():
+            translate_kan_dataset(source_path=raw_path, target_path=translated_path)
 
         return translated_path
 

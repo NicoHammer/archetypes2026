@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import argparse
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from xml.parsers.expat import model
 
 import lightning.pytorch as pl
 import torch
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset, random_split
+from torch_geometric.loader import DataLoader as PyGDataLoader
 
-from data_generation.mlp_example_gen import generate_mlp_example_dataset
-from models.mlp import MLP
-from translation.to_mlp_example import translate_mlp_example_dataset
 from config import config
-
-import warnings
+from data_generation.gnn_gen import generate_gnn_dataset
+from data_generation.mlp_example_gen import generate_mlp_example_dataset
+from models.gnn import GNN
+from models.mlp import MLP
+from translation.to_gnn import translate_gnn_dataset
+from translation.to_mlp_example import translate_mlp_example_dataset
 
 warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
@@ -31,7 +33,7 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
-SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example")}
+SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example"), ("gnn", "relational")}
 
 
 class TupleDataset(Dataset):
@@ -58,14 +60,16 @@ class ArchetypeDataModule(pl.LightningDataModule):
         translated_dataset_path: Path,
         batch_size: int,
         seed: int,
+        model_name: str,
     ) -> None:
         super().__init__()
         self.translated_dataset_path = translated_dataset_path
         self.batch_size = batch_size
         self.seed = seed
-        self.train_ds: Dataset | None = None
-        self.val_ds: Dataset | None = None
-        self.test_ds: Dataset | None = None
+        self.model_name = model_name
+        self.train_ds: Dataset | list | None = None
+        self.val_ds: Dataset | list | None = None
+        self.test_ds: Dataset | list | None = None
 
     def setup(self, stage: str | None = None) -> None:
         if (
@@ -76,7 +80,13 @@ class ArchetypeDataModule(pl.LightningDataModule):
             return
 
         samples = torch.load(self.translated_dataset_path, weights_only=False)
-        dataset = TupleDataset(samples)
+
+        if self.model_name == "gnn":
+            dataset = (
+                samples  # PyG translated datasets are already lists of Data objects
+            )
+        else:
+            dataset = TupleDataset(samples)
 
         dataset_len = len(dataset)
         if dataset_len < 3:
@@ -121,7 +131,12 @@ class ArchetypeDataModule(pl.LightningDataModule):
             raise RuntimeError(
                 "DataModule.setup must run before requesting dataloaders."
             )
-        return DataLoader(
+
+        DataLoaderClass = DataLoader
+        if self.model_name == "gnn":
+            DataLoaderClass = PyGDataLoader
+
+        return DataLoaderClass(
             self.train_ds,
             batch_size=self.batch_size,
             shuffle=True,
@@ -134,7 +149,12 @@ class ArchetypeDataModule(pl.LightningDataModule):
             raise RuntimeError(
                 "DataModule.setup must run before requesting dataloaders."
             )
-        return DataLoader(
+
+        DataLoaderClass = DataLoader
+        if self.model_name == "gnn":
+            DataLoaderClass = PyGDataLoader
+
+        return DataLoaderClass(
             self.val_ds,
             batch_size=self.batch_size,
             shuffle=False,
@@ -147,7 +167,12 @@ class ArchetypeDataModule(pl.LightningDataModule):
             raise RuntimeError(
                 "DataModule.setup must run before requesting dataloaders."
             )
-        return DataLoader(
+
+        DataLoaderClass = DataLoader
+        if self.model_name == "gnn":
+            DataLoaderClass = PyGDataLoader
+
+        return DataLoaderClass(
             self.test_ds,
             batch_size=self.batch_size,
             shuffle=False,
@@ -206,6 +231,24 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
         )
 
+    if model_name == "gnn":
+        # TODO: Expand this with more GNN-specific hyperparameters from config.gnn
+        num_hidden_layers = len(config.gnn.hidden_dims)
+
+        if num_hidden_layers > config.budget.max_layers:
+            raise ValueError(
+                f"GNN configured with {num_hidden_layers} hidden layers, "
+                f"which exceeds the global budget of {config.budget.max_layers}!"
+            )
+
+        return GNN(
+            node_dim=config.data.input_dim,
+            hidden_dims=config.gnn.hidden_dims,
+            dropout=config.gnn.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
+
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
 
@@ -231,6 +274,20 @@ def _ensure_translated_dataset(
 
         return translated_path
 
+    if archetype == "relational":
+        raw_path = data_dir / "relational_raw.pt"
+        translated_path = data_dir / "relational.pt"
+
+        if force_regenerate or not raw_path.exists():
+            generate_gnn_dataset(
+                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+            )
+
+        if force_regenerate or not translated_path.exists():
+            translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
+
+        return translated_path
+
     raise NotImplementedError(f"Archetype '{archetype}' is not implemented yet.")
 
 
@@ -242,6 +299,7 @@ def evaluate_pair(
     num_samples: int,
     seed: int,
     force_regenerate: bool,
+    accelerator: str = "auto",
 ) -> EvalResult:
     if (model_name, archetype) not in SUPPORTED_MODEL_ARCHETYPE:
         return EvalResult(
@@ -260,6 +318,7 @@ def evaluate_pair(
         translated_dataset_path=translated_path,
         batch_size=batch_size,
         seed=seed,
+        model_name=model_name,
     )
 
     model = _build_model(model_name)
@@ -273,7 +332,7 @@ def evaluate_pair(
 
     trainer = pl.Trainer(
         max_epochs=epochs,
-        accelerator="auto",
+        accelerator=accelerator,
         devices="auto",
         logger=False,
         enable_checkpointing=True,
@@ -346,6 +405,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Regenerate and re-translate archetype data even if files already exist.",
     )
+    parser.add_argument(
+        "--accelerator",
+        type=str,
+        default="auto",
+        choices=["auto", "cpu", "gpu"],
+        help="Choose hardware accelerator.",
+    )
+
     return parser.parse_args()
 
 
@@ -366,6 +433,7 @@ def main() -> None:
                 num_samples=args.num_samples,
                 seed=args.seed,
                 force_regenerate=args.force_regenerate,
+                accelerator=args.accelerator,
             )
             results.append(result)
 

@@ -1,7 +1,10 @@
 from collections.abc import Sequence
+
 import torch
 from torch import nn
+
 from models.base import ArchetypeModel
+
 
 class MLP(ArchetypeModel):
     def __init__(
@@ -18,12 +21,14 @@ class MLP(ArchetypeModel):
         layers: list[nn.Module] = []
         prev_dim = input_dim
         for h_dim in hidden_dims:
-            layers.extend([
-                nn.Linear(prev_dim, h_dim),
-                nn.BatchNorm1d(h_dim),
-                nn.ReLU(),
-                nn.Dropout(dropout),
-            ])
+            layers.extend(
+                [
+                    nn.Linear(prev_dim, h_dim),
+                    nn.BatchNorm1d(h_dim),
+                    nn.ReLU(),
+                    nn.Dropout(dropout),
+                ]
+            )
             prev_dim = h_dim
 
         self.backbone = nn.Sequential(*layers)

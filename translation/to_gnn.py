@@ -1,10 +1,9 @@
+import argparse
 from pathlib import Path
 from typing import Any
 
 import torch
 from torch_geometric.data import Data
-
-from config import config
 
 
 def _coerce_to_graph(item: Any) -> Data:
@@ -44,7 +43,13 @@ def translate_gnn_dataset(
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Translate an archetype for the GNN.")
+    parser.add_argument(
+        "--archetype", type=str, default="relational", help="The archetype to translate"
+    )
+    args = parser.parse_args()
+
     translate_gnn_dataset(
-        source_path=Path("data") / "relational_raw.pt",
-        target_path=Path("data") / "relational.pt",
+        source_path=Path("data") / f"{args.archetype}_raw.pt",
+        target_path=Path("data") / f"{args.archetype}_to_gnn.pt",
     )

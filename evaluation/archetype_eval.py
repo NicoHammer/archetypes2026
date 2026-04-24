@@ -253,42 +253,47 @@ def _build_model(model_name: str) -> pl.LightningModule:
 
 
 def _ensure_translated_dataset(
-    archetype: str, num_samples: int, force_regenerate: bool
+    model_name: str,
+    archetype: str,
+    num_samples: int,
+    force_regenerate: bool,
 ) -> Path:
     data_dir = Path("data")
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    if archetype == "mlp_example":
-        raw_path = data_dir / "mlp_example_raw.pt"
-        translated_path = data_dir / "mlp_example.pt"
+    raw_path = data_dir / f"{archetype}_raw.pt"
 
-        if force_regenerate or not raw_path.exists():
+    # 1. generation (driven by archetype)
+    if force_regenerate or not raw_path.exists():
+        if archetype == "mlp_example":
             generate_mlp_example_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
-
-        if force_regenerate or not translated_path.exists():
-            translate_mlp_example_dataset(
-                source_path=raw_path, target_path=translated_path
-            )
-
-        return translated_path
-
-    if archetype == "relational":
-        raw_path = data_dir / "relational_raw.pt"
-        translated_path = data_dir / "relational.pt"
-
-        if force_regenerate or not raw_path.exists():
+        elif archetype == "relational":
             generate_gnn_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
+        else:
+            raise NotImplementedError(
+                f"Generation for archetype '{archetype}' is not implemented yet."
+            )
 
-        if force_regenerate or not translated_path.exists():
+    # 2. translation (driven by model)
+    translated_path = data_dir / f"{archetype}_to_{model_name}.pt"
+
+    if force_regenerate or not translated_path.exists():
+        if model_name == "mlp":
+            translate_mlp_example_dataset(source_path=raw_path, target_path=translated_path)
+
+        elif model_name == "gnn":
             translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
 
-        return translated_path
+        else:
+            raise NotImplementedError(
+                f"Translation to model '{model_name}' is not implemented yet."
+            )
 
-    raise NotImplementedError(f"Archetype '{archetype}' is not implemented yet.")
+    return translated_path
 
 
 def evaluate_pair(
@@ -310,6 +315,7 @@ def evaluate_pair(
         )
 
     translated_path = _ensure_translated_dataset(
+        model_name=model_name,
         archetype=archetype,
         num_samples=num_samples,
         force_regenerate=force_regenerate,

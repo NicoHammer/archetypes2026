@@ -3,7 +3,7 @@ This project contains a collection of deep learning problem archetypes for RNNs,
 Models and archetypes (datasets) defined for each of the architectures. To allow for a fair evaluation of each model on each archetype, a translation module is included to convert each archetype into a format that can be used by each model. Finally, an evaluation module is included to evaluate the performance of each model on each archetype.
 
 ## Libraries
-PyTorch
+PyTorch Geometric (PyG, used for GNN baseline architecture and batched graph processing)
 Lightning (PyTorch Lightning package, used for training/validation/testing)
 TorchMetrics
 Marimo
@@ -71,6 +71,7 @@ Current implementation note: only the `mlp` + `mlp_example` pair is fully implem
 
 Evaluator implementation details:
 * uses a Lightning `DataModule` for split + dataloaders
+* dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gnn"` to support batched PyG `Data` objects
 * dataloader workers are controlled by `config.data.num_workers`
 * enforces global model budgets before training:
     * `config.budget.max_layers`
@@ -122,11 +123,6 @@ Run Marimo for this notebook:
 uv run marimo edit notebooks/mlp_example.py
 ```
 
-If matplotlib is not yet installed in your environment:
-```bash
-uv add matplotlib
-```
-
 Export notebook output (optional):
 ```bash
 uv run marimo export html notebooks/mlp_example.py -o notebooks/mlp_example.html
@@ -142,10 +138,16 @@ The following parameters/hyperparameters are standardized across all archetypes 
 * global layer budget: `config.budget.max_layers` (default: 5)
 * MLP-specific hidden architecture: `config.mlp.hidden_dims` (default: `(64, 64)`)
 * MLP-specific dropout: `config.mlp.dropout` (default: `0.1`)
+* GNN-specific hidden architecture: `config.gnn.hidden_dims` (default: `(64, 64)`)
+* GNN-specific dropout: `config.gnn.dropout` (default: `0.1`)
 
 ## Getting it to run
 Install dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
 ```bash
+# add torch, torch_geometric, torchvision, torchaudio, and lightning from the CUDA 12.1 PyTorch index
+uv add torch torch_geometric torchvision torchaudio lightning --index-url https://download.pytorch.org/whl/cu121
+# add marimo and matplotlib for notebooks
+uv add marimo matplotlib
 uv sync
 # activate venv
 .venv\Scripts\activate
@@ -154,7 +156,7 @@ uv sync
 
 Environment notes:
 * This project currently targets Python `>=3.12`.
-* `pyproject.toml` is configured to pull `torch`, `torchvision`, and `torchaudio` from the CUDA 12.1 PyTorch index via UV sources.
+* `pyproject.toml` is configured to pull `torch`, `torch_geometric`, `torchvision`, and `torchaudio` from the CUDA 12.1 PyTorch index via UV sources.
 
 ### Optional: Generate + Translate MLP Example Data
 Generate the raw MLP example dataset:
@@ -190,7 +192,7 @@ uv run python -m evaluation.archetype_eval --model all --archetype all
 
 Useful options:
 ```bash
-uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --num-samples 2048 --force-regenerate
+uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --num-samples 2048 --force-regenerate --accelerator cpu
 ```
 
 Trainer behavior:

@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader, Dataset, random_split
 
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from models.mlp import MLP
+from models.transformer import Transformer
 from translation.to_mlp_example import translate_mlp_example_dataset
 from config import config
 
@@ -31,7 +32,7 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
-SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example")}
+SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example"), ("transformer", "mlp_example")}
 
 
 class TupleDataset(Dataset):
@@ -202,6 +203,24 @@ def _build_model(model_name: str) -> pl.LightningModule:
             input_dim=config.data.input_dim,
             hidden_dims=config.mlp.hidden_dims,
             dropout=config.mlp.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
+
+    if model_name == "transformer":
+        if config.transformer.n_layers > config.budget.max_layers:
+            raise ValueError(
+                f"Transformer configured with {config.transformer.n_layers} layers, "
+                f"which exceeds the global budget of {config.budget.max_layers}!"
+            )
+        return Transformer(
+            input_dim=config.data.input_dim,
+            n_tokens=config.transformer.n_tokens,
+            d_model=config.transformer.d_model,
+            n_heads=config.transformer.n_heads,
+            n_layers=config.transformer.n_layers,
+            dim_feedforward=config.transformer.dim_feedforward,
+            dropout=config.transformer.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
         )

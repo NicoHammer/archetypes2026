@@ -36,7 +36,18 @@ class BudgetConfig: # TODO: Confirm and potentially expand budget-related hyperp
 
 class MLPConfig:
     """Tunable hyperparameters specifically for the MLP."""
-    hidden_dims: tuple[int, ...] = (64, 64) 
+    hidden_dims: tuple[int, ...] = (64, 64)
+    dropout: float = 0.1
+
+
+@dataclass
+class TransformerConfig:
+    """Tunable hyperparameters specifically for the Transformer."""
+    n_tokens: int = 8        # input_dim must be divisible by n_tokens
+    d_model: int = 32
+    n_heads: int = 4
+    n_layers: int = 2
+    dim_feedforward: int = 64
     dropout: float = 0.1
 
 
@@ -46,9 +57,10 @@ class ProjectConfig:
     data: DataConfig = field(default_factory=DataConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
-    
+
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
+    transformer: TransformerConfig = field(default_factory=TransformerConfig)
 
 
 config = ProjectConfig()

@@ -28,27 +28,45 @@ class TrainingConfig:  # TODO: Confirm and potentially expand hyperparameters
 
 
 @dataclass
-class BudgetConfig: # TODO: Confirm and potentially expand budget-related hyperparameters
+class BudgetConfig:  # TODO: Confirm and potentially expand budget-related hyperparameters
     """Global limits that NO model is allowed to exceed."""
+
     max_parameters: int = 50_000
     max_layers: int = 5
 
 
+@dataclass
 class MLPConfig:
     """Tunable hyperparameters specifically for the MLP."""
-    hidden_dims: tuple[int, ...] = (64, 64) 
+
+    hidden_dims: tuple[int, ...] = (64, 64)
     dropout: float = 0.1
+
+
+@dataclass
+class GNNConfig:
+    """Tunable hyperparameters specifically for the GNN."""
+
+    hidden_dims: tuple[int, ...] = (64, 64)
+    dropout: float = 0.1
+
+    # TODO: Expand this with GNN-specific hyperparameters, such as:
+    # conv_type: str = "gcn"       # e.g., "gcn", "gat", "sage"
+    # pooling_type: str = "mean"   # e.g., "mean", "max", "add"
+    # num_heads: int = 1           # used if conv_type == "gat"
 
 
 @dataclass
 class ProjectConfig:
     """The master configuration object."""
+
     data: DataConfig = field(default_factory=DataConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
-    
+
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
+    gnn: GNNConfig = field(default_factory=GNNConfig)
 
 
 config = ProjectConfig()

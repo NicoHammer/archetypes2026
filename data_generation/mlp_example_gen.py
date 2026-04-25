@@ -3,17 +3,8 @@ from pathlib import Path
 import torch
 from torch.utils.data import Dataset
 
-from data_generation.label import Label
 from config import config
-
-
-from pathlib import Path
-
-import torch
-from torch.utils.data import Dataset
-
 from data_generation.label import Label
-from config import config
 
 
 class MLPExampleDataset(Dataset):

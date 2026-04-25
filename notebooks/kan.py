@@ -157,7 +157,13 @@ def _(mo):
         label="max dataset size",
     )
     step = mo.ui.dropdown(options=[128, 256, 512], value=512, label="size step")
-    epochs = mo.ui.dropdown(options=[1, 2, 3, 5], value=1, label="epochs per run")
+    epochs = mo.ui.slider(
+        start=1,
+        stop=100,
+        step=1,
+        value=50,
+        label="epochs",
+    )
 
     mo.vstack([size_min, size_max, step, epochs])
     return epochs, size_max, size_min, step

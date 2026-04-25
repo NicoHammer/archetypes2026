@@ -1,7 +1,9 @@
+import argparse
 from pathlib import Path
 from typing import Any
 
 import torch
+
 from config import config
 
 
@@ -45,7 +47,16 @@ def translate_mlp_example_dataset(
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Translate an archetype for the MLP.")
+    parser.add_argument(
+        "--archetype",
+        type=str,
+        default="mlp_example",
+        help="The archetype to translate",
+    )
+    args = parser.parse_args()
+
     translate_mlp_example_dataset(
-        source_path=Path("data") / "mlp_example_raw.pt",
-        target_path=Path("data") / "mlp_example.pt",
+        source_path=Path("data") / f"{args.archetype}_raw.pt",
+        target_path=Path("data") / f"{args.archetype}_to_mlp.pt",
     )

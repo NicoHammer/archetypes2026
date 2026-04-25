@@ -40,7 +40,7 @@ ARCHETYPE_CHOICES = [
 ]
 SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "mlp_example"), ("gnn", "relational"),
-    ("kan", "mathematical"),
+    ("kan", "mathematical"), ("mlp", "mathematical"),
 }
 
 

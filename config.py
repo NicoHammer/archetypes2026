@@ -60,7 +60,7 @@ class GNNConfig:
 class KANConfig:
     """Tunable hyperparameters specifically for the KAN."""
     
-    hidden_dims: tuple[int, ...] = (64, 64)
+    hidden_dims: tuple[int, ...] = (32, 32)
     # TODO: Runan - explore hyperparameters
     grid_size: int = 5
     spline_order: int = 3

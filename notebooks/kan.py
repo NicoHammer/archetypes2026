@@ -19,10 +19,10 @@ def _():
         sys.path.insert(0, repo_root_str)
 
     from config import config
-    from data_generation.kan_gen import generate_kan_dataset
     from evaluation.archetype_eval import evaluate_pair
     from translation.to_kan import translate_kan_dataset
     from models.kan import KAN
+    from data_generation.kan_gen import generate_kan_dataset
 
     return (
         Path,
@@ -183,7 +183,7 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
     _sizes = list(range(_start, _stop_val + 1, _inc))
     results = []
     for _n in _sizes:
-        _r = evaluate_pair(
+        _r_kan = evaluate_pair(
             model_name="kan",
             archetype="mathematical",
             epochs=int(epochs.value),
@@ -192,27 +192,44 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
             seed=42,
             force_regenerate=True,
         )
+
+        _r_mlp = evaluate_pair(
+            model_name="mlp",
+            archetype="mathematical",
+            epochs=int(epochs.value),
+            batch_size=32,
+            num_samples=_n,
+            seed=42,
+            force_regenerate=False,
+        )
+
         results.append(
             {
                 "num_samples": _n,
-                "status": _r.status,
-                "test_acc": None if _r.test_acc is None else float(_r.test_acc),
-                "test_loss": None if _r.test_loss is None else float(_r.test_loss),
+                "kan_status": _r_kan.status,
+                "mlp_status": _r_mlp.status,
+                "kan_acc": None if _r_kan.test_acc is None else float(_r_kan.test_acc),
+                "mlp_acc": None if _r_mlp.test_acc is None else float(_r_mlp.test_acc),
+                "kan_loss": None if _r_kan.test_loss is None else float(_r_kan.test_loss),
+                "mlp_loss": None if _r_mlp.test_loss is None else float(_r_mlp.test_loss),
             }
         )
 
     _table_md = [
-        "| num_samples | status | test_acc | test_loss |",
-        "|---:|:---:|---:|---:|",
+        "| num_samples | KAN Status | MLP Status | KAN Acc | MLP Acc | KAN Loss | MLP Loss |",
+        "|---:|:---:|:---:|---:|---:|---:|---:|",
     ]
     for _row in results:
-        _acc_str = "-" if _row["test_acc"] is None else f"{_row['test_acc']:.4f}"
-        _loss_str = "-" if _row["test_loss"] is None else f"{_row['test_loss']:.4f}"
+        _k_acc = "-" if _row["kan_acc"] is None else f"{_row['kan_acc']:.4f}"
+        _m_acc = "-" if _row["mlp_acc"] is None else f"{_row['mlp_acc']:.4f}"
+        _k_loss = "-" if _row["kan_loss"] is None else f"{_row['kan_loss']:.4f}"
+        _m_loss = "-" if _row["mlp_loss"] is None else f"{_row['mlp_loss']:.4f}"
+
         _table_md.append(
-            f"| {_row['num_samples']} | {_row['status']} | {_acc_str} | {_loss_str} |"
+            f"| {_row['num_samples']} | {_row['kan_status']} | {_row['mlp_status']} | **{_k_acc}** | **{_m_acc}** | {_k_loss} | {_m_loss} |"
         )
 
-    _table_out = mo.md("## Dataset Size Sweep Results\n" + "\n".join(_table_md))
+    _table_out = mo.md("## KAN vs MLP Comparison\n" + "\n".join(_table_md))
     _table_out
     return
 

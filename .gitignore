@@ -222,6 +222,3 @@ data/
 checkpoints/
 *.pt
 *.ckpt
-
-# Own configs
-config.py

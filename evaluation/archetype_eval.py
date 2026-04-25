@@ -21,7 +21,6 @@ from translation.to_gnn import translate_gnn_dataset
 from models.kan import KAN
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
-from config import config
 
 import warnings
 
@@ -258,15 +257,14 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
         )
 
-    # TODO: move to config
     if model_name == "kan":
         return KAN(
             input_dim=config.data.input_dim,
-            hidden_dims=(32, 32),
+            hidden_dims=config.kan.hidden_dims,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
-            grid_size=5,
-            spline_order=3,
+            grid_size=config.kan.grid_size,
+            spline_order=config.kan.spline_order,
         )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
@@ -293,14 +291,14 @@ def _ensure_translated_dataset(
             generate_gnn_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
-        # TODO: support for multi dim KAN
+        # TODO: Runan - support for multi dim KAN
         elif archetype == "mathematical":
             generate_kan_dataset(
                 num_samples=num_samples,
                 save_path=raw_path,
-                x_dim=1,
-                y_dim=1,
-                result_dim=1,
+                x_dim=config.kan.x_dim,
+                y_dim=config.kan.y_dim,
+                result_dim=config.kan.result_dim,
             )
         else:
             raise NotImplementedError(
@@ -325,24 +323,6 @@ def _ensure_translated_dataset(
             )
 
     return translated_path
-
-    if archetype == "mathematical":
-        raw_path = data_dir / "kan_raw.pt"
-        translated_path = data_dir / "kan.pt"
-
-        if force_regenerate or not raw_path.exists():
-            generate_kan_dataset(
-                num_samples=num_samples,
-                save_path=raw_path,
-                x_dim=1,
-                y_dim=1,
-                result_dim=1,
-            )
-
-        if force_regenerate or not translated_path.exists():
-            translate_kan_dataset(source_path=raw_path, target_path=translated_path)
-
-        return translated_path
 
 
 def evaluate_pair(

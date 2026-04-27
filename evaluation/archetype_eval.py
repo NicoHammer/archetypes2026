@@ -31,7 +31,10 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
-SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example")}
+SUPPORTED_MODEL_ARCHETYPE = {
+    ("mlp", "mlp_example"),
+    ("rnn", "sequential"),
+}
 
 
 class TupleDataset(Dataset):
@@ -205,6 +208,15 @@ def _build_model(model_name: str) -> pl.LightningModule:
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
         )
+    if model_name == "rnn":
+        from models.rnn import RNN
+        return RNN(
+            input_dim=config.data.input_dim,
+            hidden_dim=config.rnn.hidden_dim,
+            num_layers=config.rnn.num_layers,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
@@ -229,6 +241,17 @@ def _ensure_translated_dataset(
                 source_path=raw_path, target_path=translated_path
             )
 
+        return translated_path
+
+    if archetype == "sequential":
+        raw_path = data_dir / "rnn_raw.pt"
+        translated_path = data_dir / "rnn.pt"
+        if force_regenerate or not raw_path.exists():
+            from data_generation.rnn_gen import generate_rnn_dataset
+            generate_rnn_dataset(num_samples=num_samples, save_path=raw_path)
+        if force_regenerate or not translated_path.exists():
+            from translation.to_rnn import translate_rnn_dataset
+            translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
         return translated_path
 
     raise NotImplementedError(f"Archetype '{archetype}' is not implemented yet.")

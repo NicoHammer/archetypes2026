@@ -39,6 +39,11 @@ class MLPConfig:
     hidden_dims: tuple[int, ...] = (64, 64) 
     dropout: float = 0.1
 
+@dataclass
+class RNNConfig:
+    hidden_dim: int = 64
+    num_layers: int = 1
+    dropout: float = 0.1
 
 @dataclass
 class ProjectConfig:
@@ -49,6 +54,6 @@ class ProjectConfig:
     
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
-
+    rnn: RNNConfig = field(default_factory=RNNConfig)
 
 config = ProjectConfig()

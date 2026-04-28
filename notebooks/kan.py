@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.23.2"
+__generated_with = "0.23.3"
 app = marimo.App()
 
 
@@ -71,19 +71,19 @@ def _(generate_kan_dataset, raw_path, translate_kan_dataset, translated_path):
         result_dim = 1
     )
     translated = translate_kan_dataset(raw_path, translated_path)
-    return (translated,)
+    return num_samples, translated
 
 
-app._unparsable_cell(
-    r"""
+@app.cell
+def _(mo, num_samples, raw_path, translated):
+    mo.md(f"""
     ## Data Generation Complete
 
     - generated raw samples: **{num_samples}**
     - translated samples: **{len(translated)}**
     - raw path: `{raw_path}`
-    """,
-    name="_"
-)
+    """)
+    return
 
 
 @app.cell
@@ -111,7 +111,7 @@ def _(torch, translated):
 
 @app.cell
 def _(go, labels, result_vals, x_vals, y_vals):
-    fig = go.Figure(data=[go.Scatter3d(
+    fig1 = go.Figure(data=[go.Scatter3d(
         x=x_vals,
         y=y_vals,
         z=result_vals,
@@ -126,7 +126,7 @@ def _(go, labels, result_vals, x_vals, y_vals):
         hovertemplate='x: %{x}<br>y: %{y}<br>result: %{z}<br>label: %{text}'
     )])
 
-    fig.update_layout(
+    fig1.update_layout(
         title='KAN Dataset: x, y, result (color by correctness)',
         scene=dict(
             xaxis_title='x',
@@ -136,7 +136,13 @@ def _(go, labels, result_vals, x_vals, y_vals):
         margin=dict(l=0, r=0, b=0, t=40)
     )
 
-    fig
+    fig1
+    return
+
+
+@app.cell
+def _(mo):
+    mo.image(src="notebooks\kan_function.png", width=500)
     return
 
 

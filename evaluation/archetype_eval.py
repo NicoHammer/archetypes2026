@@ -14,11 +14,14 @@ import pandas as pd
 from lightning.pytorch.loggers import CSVLogger
 
 from config import config
+from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gnn_gen import generate_gnn_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
+from models.cnn import CNN
 from models.gnn import GNN
 from data_generation.kan_gen import generate_kan_dataset
 from models.mlp import MLP
+from translation.to_cnn import translate_cnn_dataset
 from translation.to_gnn import translate_gnn_dataset
 from models.kan import KAN
 from translation.to_kan import translate_kan_dataset
@@ -31,6 +34,7 @@ warnings.filterwarnings("ignore", message=".*weights_only=False.*")
 torch.set_float32_matmul_precision("medium")
 
 MODEL_CHOICES = ["mlp", "cnn", "gnn", "kan", "rnn", "transformer", "all"]
+
 ARCHETYPE_CHOICES = [
     "mlp_example",
     "sequential",
@@ -40,8 +44,12 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
+
 SUPPORTED_MODEL_ARCHETYPE = {
-    ("mlp", "mlp_example"), ("gnn", "relational"),
+    ("cnn", "spatial"),
+    ("mlp", "spatial"),
+    ("mlp", "mlp_example"),
+    ("gnn", "relational"),
     ("kan", "mathematical"), ("mlp", "mathematical"),
 }
 
@@ -57,7 +65,7 @@ class TupleDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         x, y = self.samples[idx]
-        x_tensor = torch.as_tensor(x, dtype=torch.float32).flatten()
+        x_tensor = torch.as_tensor(x, dtype=torch.float32)
         y_tensor = torch.as_tensor(y, dtype=torch.float32)
         return x_tensor, y_tensor
 
@@ -243,8 +251,15 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
         )
 
+    if model_name == "cnn":
+        return CNN(
+            in_channels=1,
+            dropout=config.mlp.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
+
     if model_name == "gnn":
-        # TODO: Expand this with more GNN-specific hyperparameters from config.gnn
         num_hidden_layers = len(config.gnn.hidden_dims)
 
         if num_hidden_layers > config.budget.max_layers:
@@ -283,41 +298,52 @@ def _ensure_translated_dataset(
     data_dir = Path("data")
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    raw_path = data_dir / f"{archetype}_raw.pt"
-
-    # 1. generation (driven by archetype)
-    if force_regenerate or not raw_path.exists():
-        if archetype == "mlp_example":
+    # 1. Generation (driven by archetype)
+    if archetype == "mlp_example":
+        raw_path = data_dir / "mlp_example_raw.pt"
+        if force_regenerate or not raw_path.exists():
             generate_mlp_example_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
-        elif archetype == "relational":
+    elif archetype == "relational":
+        raw_path = data_dir / "relational_raw.pt"
+        if force_regenerate or not raw_path.exists():
             generate_gnn_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
-        # TODO: Runan - support for multi dim KAN
-        elif archetype == "mathematical":
-            generate_kan_dataset(
-                num_samples=num_samples,
-                save_path=raw_path,
-                x_dim=config.kan.x_dim,
-                y_dim=config.kan.y_dim,
-                result_dim=config.kan.result_dim,
+    elif archetype == "spatial":
+        raw_path = data_dir / "spatial_raw.pt"
+        if force_regenerate or not raw_path.exists():
+            generate_cnn_dataset(
+                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
-        else:
-            raise NotImplementedError(
-                f"Generation for archetype '{archetype}' is not implemented yet."
-            )
+    # TODO: Runan - support for multi dim KAN
+    elif archetype == "mathematical":
+        raw_path = data_dir / "kan_raw.pt"
+        generate_kan_dataset(
+            num_samples=num_samples,
+            save_path=raw_path,
+            x_dim=config.kan.x_dim,
+            y_dim=config.kan.y_dim,
+            result_dim=config.kan.result_dim,
+        )
+    else:
+        raise NotImplementedError(
+            f"Generation for archetype '{archetype}' is not implemented yet."
+        )
 
-    # 2. translation (driven by model)
+    # 2. Translation (driven by model and archetype)
     translated_path = data_dir / f"{archetype}_to_{model_name}.pt"
 
     if force_regenerate or not translated_path.exists():
         if model_name == "mlp":
-            translate_mlp_example_dataset(source_path=raw_path, target_path=translated_path)
-
+            translate_mlp_example_dataset(
+                source_path=raw_path, target_path=translated_path
+            )
         elif model_name == "gnn":
             translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
+        elif model_name == "cnn":
+            translate_cnn_dataset(source_path=raw_path, target_path=translated_path)        
         elif model_name == "kan":
             translate_kan_dataset(source_path=raw_path, target_path=translated_path)
 

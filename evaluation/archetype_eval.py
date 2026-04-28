@@ -10,6 +10,8 @@ import torch
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
+import pandas as pd
+from lightning.pytorch.loggers import CSVLogger
 
 from config import config
 from data_generation.gnn_gen import generate_gnn_dataset
@@ -197,6 +199,8 @@ class EvalResult:
     test_loss: float | None = None
     test_acc: float | None = None
     note: str | None = None
+    model_obj: pl.LightningModule | None = None 
+    metrics_df: pd.DataFrame | None = None
 
 
 def _get_trainer_callbacks() -> list[pl.Callback]:
@@ -364,12 +368,14 @@ def evaluate_pair(
             f"Model {model_name} has {param_count} parameters, "
             f"which exceeds the global budget of {config.budget.max_parameters}!"
         )
+    
+    logger = CSVLogger(save_dir="logs", name=f"{model_name}_{archetype}")
 
     trainer = pl.Trainer(
         max_epochs=epochs,
         accelerator=accelerator,
         devices="auto",
-        logger=False,
+        logger=logger,
         enable_checkpointing=True,
         enable_progress_bar=True,
         callbacks=_get_trainer_callbacks(),
@@ -381,12 +387,18 @@ def evaluate_pair(
     )
     metrics = test_metrics[0] if test_metrics else {}
 
+    try:
+        metrics_df = pd.read_csv(f"{logger.log_dir}/metrics.csv")
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        metrics_df = None
+
     return EvalResult(
         model=model_name,
         archetype=archetype,
         status="ok",
         test_loss=float(metrics.get("test_loss")) if "test_loss" in metrics else None,
-        test_acc=float(metrics.get("test_acc")) if "test_acc" in metrics else None,
+        test_acc=float(metrics.get("test_acc")) if "test_acc" in metrics else None,model_obj=model,
+        metrics_df=metrics_df,
     )
 
 

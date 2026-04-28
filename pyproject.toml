@@ -9,6 +9,7 @@ dependencies = [
     "lightning>=2.6.1",
     "marimo>=0.23.2",
     "matplotlib>=3.10.8",
+    "pandas>=3.0.2",
     "plotly>=6.7.0",
     "torch>=2.5.1",
     "torch-geometric>=2.7.0",

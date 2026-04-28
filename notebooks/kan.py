@@ -212,9 +212,15 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
                 "mlp_acc": None if _r_mlp.test_acc is None else float(_r_mlp.test_acc),
                 "kan_loss": None if _r_kan.test_loss is None else float(_r_kan.test_loss),
                 "mlp_loss": None if _r_mlp.test_loss is None else float(_r_mlp.test_loss),
+                "kan_raw": _r_kan, 
+                "mlp_raw": _r_mlp
             }
         )
+    return (results,)
 
+
+@app.cell
+def _(mo, results):
     _table_md = [
         "| num_samples | KAN Status | MLP Status | KAN Acc | MLP Acc | KAN Loss | MLP Loss |",
         "|---:|:---:|:---:|---:|---:|---:|---:|",
@@ -229,8 +235,77 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
             f"| {_row['num_samples']} | {_row['kan_status']} | {_row['mlp_status']} | **{_k_acc}** | **{_m_acc}** | {_k_loss} | {_m_loss} |"
         )
 
-    _table_out = mo.md("## KAN vs MLP Comparison\n" + "\n".join(_table_md))
-    _table_out
+    mo.md("## KAN vs MLP Comparison\n" + "\n".join(_table_md))
+    return
+
+
+@app.cell
+def _(mo, results, torch):
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    # Extract the raw EvalResult objects from the latest run
+    kan_result = results[-1]["kan_raw"]  
+    mlp_result = results[-1]["mlp_raw"]
+
+    # Change to 1x2 subplots since we are combining the metrics
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+
+    # --- Plot 1: Combined Training Graphs ---
+    ax_metrics = axes[0]
+
+    def plot_metrics_on_ax(ax, raw_result, prefix, base_color):
+        df = raw_result.metrics_df
+        if df is not None and not df.empty:
+            df_epochs = df.groupby('epoch').mean(numeric_only=True)
+            if 'val_loss' in df_epochs.columns:
+                # Solid line for validation loss
+                ax.plot(df_epochs.index, df_epochs['val_loss'], label=f'{prefix} Val Loss', color=base_color, linestyle='-')
+            if 'train_loss' in df_epochs.columns:
+                # Dashed line for training loss
+                ax.plot(df_epochs.index, df_epochs['train_loss'], label=f'{prefix} Train Loss', color=base_color, linestyle='--')
+
+    # Plot both models on the same axes with different colors
+    plot_metrics_on_ax(ax_metrics, kan_result, "KAN", "blue")
+    plot_metrics_on_ax(ax_metrics, mlp_result, "MLP", "red")
+
+    ax_metrics.set_title("KAN vs MLP Training Curves")
+    ax_metrics.set_xlabel("Epoch")
+    ax_metrics.set_ylabel("Loss")
+    ax_metrics.legend()
+    ax_metrics.grid(True)
+
+    # --- Plot 2: Final Function ---
+    ax_func = axes[1]
+    if getattr(kan_result, 'model_obj', None) is not None:
+        model = kan_result.model_obj
+        model.eval() 
+
+        x_range = torch.linspace(-5, 5, 200).unsqueeze(1) 
+
+        input_dim = model.hparams.get('input_dim', 64) 
+        if input_dim > 1:
+            padding = torch.zeros(200, input_dim - 1)
+            x_eval = torch.cat([x_range, padding], dim=1)
+        else:
+            x_eval = x_range
+
+        with torch.no_grad():
+            y_pred = model(x_eval).squeeze().numpy()
+
+        ax_func.plot(x_range.squeeze().numpy(), y_pred, label="Learned Function", color='purple')
+        ax_func.set_title("KAN: Final Learned Function (1D Slice)")
+        ax_func.set_xlabel("Input (x)")
+        ax_func.set_ylabel("Prediction (y)")
+        ax_func.legend()
+        ax_func.grid(True)
+    else:
+        ax_func.set_title("No model object found.\n(Check archetype_eval.py!)")
+
+    plt.tight_layout()
+
+    # Render the plot
+    mo.mpl.interactive(fig)
     return
 
 

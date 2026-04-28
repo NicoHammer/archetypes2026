@@ -10,6 +10,8 @@ import torch
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
+import pandas as pd
+from lightning.pytorch.loggers import CSVLogger
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
@@ -17,10 +19,15 @@ from data_generation.gnn_gen import generate_gnn_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from models.cnn import CNN
 from models.gnn import GNN
+from data_generation.kan_gen import generate_kan_dataset
 from models.mlp import MLP
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gnn import translate_gnn_dataset
+from models.kan import KAN
+from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
+
+import warnings
 
 warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
@@ -43,6 +50,7 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
     ("gnn", "relational"),
+    ("kan", "mathematical"), ("mlp", "mathematical"),
 }
 
 
@@ -199,6 +207,8 @@ class EvalResult:
     test_loss: float | None = None
     test_acc: float | None = None
     note: str | None = None
+    model_obj: pl.LightningModule | None = None 
+    metrics_df: pd.DataFrame | None = None
 
 
 def _get_trainer_callbacks() -> list[pl.Callback]:
@@ -266,6 +276,16 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
         )
 
+    if model_name == "kan":
+        return KAN(
+            input_dim=config.data.input_dim,
+            hidden_dims=config.kan.hidden_dims,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+            grid_size=config.kan.grid_size,
+            spline_order=config.kan.spline_order,
+        )
+
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
 
@@ -297,6 +317,16 @@ def _ensure_translated_dataset(
             generate_cnn_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
+    # TODO: Runan - support for multi dim KAN
+    elif archetype == "mathematical":
+        raw_path = data_dir / "kan_raw.pt"
+        generate_kan_dataset(
+            num_samples=num_samples,
+            save_path=raw_path,
+            x_dim=config.kan.x_dim,
+            y_dim=config.kan.y_dim,
+            result_dim=config.kan.result_dim,
+        )
     else:
         raise NotImplementedError(
             f"Generation for archetype '{archetype}' is not implemented yet."
@@ -313,7 +343,10 @@ def _ensure_translated_dataset(
         elif model_name == "gnn":
             translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "cnn":
-            translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
+            translate_cnn_dataset(source_path=raw_path, target_path=translated_path)        
+        elif model_name == "kan":
+            translate_kan_dataset(source_path=raw_path, target_path=translated_path)
+
         else:
             raise NotImplementedError(
                 f"Translation to model '{model_name}' is not implemented yet."
@@ -361,12 +394,14 @@ def evaluate_pair(
             f"Model {model_name} has {param_count} parameters, "
             f"which exceeds the global budget of {config.budget.max_parameters}!"
         )
+    
+    logger = CSVLogger(save_dir="logs", name=f"{model_name}_{archetype}")
 
     trainer = pl.Trainer(
         max_epochs=epochs,
         accelerator=accelerator,
         devices="auto",
-        logger=False,
+        logger=logger,
         enable_checkpointing=True,
         enable_progress_bar=True,
         callbacks=_get_trainer_callbacks(),
@@ -378,12 +413,18 @@ def evaluate_pair(
     )
     metrics = test_metrics[0] if test_metrics else {}
 
+    try:
+        metrics_df = pd.read_csv(f"{logger.log_dir}/metrics.csv")
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        metrics_df = None
+
     return EvalResult(
         model=model_name,
         archetype=archetype,
         status="ok",
         test_loss=float(metrics.get("test_loss")) if "test_loss" in metrics else None,
-        test_acc=float(metrics.get("test_acc")) if "test_acc" in metrics else None,
+        test_acc=float(metrics.get("test_acc")) if "test_acc" in metrics else None,model_obj=model,
+        metrics_df=metrics_df,
     )
 
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 class DataConfig:  # TODO: Confirm and potentially expand data-related hyperparameters
     input_dim: int = 64
     batch_size: int = 32
-    num_workers: int = 4
+    num_workers: int = 0
 
     # split strategy: "standard" (train/val/test) or "cross_validation"
     split_strategy: str = "standard"
@@ -57,6 +57,20 @@ class GNNConfig:
 
 
 @dataclass
+class KANConfig:
+    """Tunable hyperparameters specifically for the KAN."""
+    
+    hidden_dims: tuple[int, ...] = (32, 32)
+    # TODO: Runan - explore hyperparameters
+    grid_size: int = 5
+    spline_order: int = 3
+
+    x_dim: int = 1
+    y_dim: int = 1
+    result_dim: int = 1
+
+
+@dataclass
 class ProjectConfig:
     """The master configuration object."""
 
@@ -67,6 +81,6 @@ class ProjectConfig:
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
     gnn: GNNConfig = field(default_factory=GNNConfig)
-
+    kan: KANConfig = field(default_factory=KANConfig)
 
 config = ProjectConfig()

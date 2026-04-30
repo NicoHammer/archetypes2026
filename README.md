@@ -3,10 +3,13 @@ This project contains a collection of deep learning problem archetypes for RNNs,
 Models and archetypes (datasets) defined for each of the architectures. To allow for a fair evaluation of each model on each archetype, a translation module is included to convert each archetype into a format that can be used by each model. Finally, an evaluation module is included to evaluate the performance of each model on each archetype.
 
 ## Libraries
-PyTorch Geometric (PyG, used for GNN baseline architecture and batched graph processing)
-Lightning (PyTorch Lightning package, used for training/validation/testing)
-TorchMetrics
-Marimo
+- PyTorch Geometric (PyG, used for GNN baseline architecture and batched graph processing)
+- Lightning (PyTorch Lightning package, used for training/validation/testing)
+- TorchMetrics (used for standardized metric implementations across models and archetypes)
+- Pandas (used for data manipulation and analysis in notebooks)
+- Matplotlib (used for data visualization in notebooks)
+- skickit-learn (used for additional metrics and data processing utilities in notebooks)
+- Marimo (interactive notebooks for data exploration, model diagnostics, and experiment reporting)
 - [Training](https://lightning.ai/docs/pytorch/stable/model/train_model_basic.html)
 
 
@@ -17,12 +20,13 @@ The models module contains the definitions for each deep learning architecture. 
 
 Current baseline structure:
 * `models/base.py` defines a shared `ArchetypeModel` base class with:
-    * standardized BCE-with-logits loss
+    * Dynamic task routing: supports `task_type="classification"` or `"regression"`
+    * Dynamic loss functions: uses `BCEWithLogitsLoss` for classification and `MSELoss` for regression.
+    * Dynamic metrics logging: uses `BinaryAccuracy` or `MeanSquaredError` via TorchMetrics depending on the archetype.
     * standardized AdamW optimizer
-    * shared train/val/test accuracy logging via TorchMetrics
 * `models/mlp.py` defines the MLP baseline on top of that base class.
 
-Each model takes in a dataset in the format of a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a binary label (0 or 1).
+Each model takes in a dataset in the format of a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a label (binary 0/1 for classification, or a continuous float for regression).
 
 ### Translation
 The translation module is responsible for converting each archetype into a format that can be used by each model.
@@ -30,7 +34,7 @@ Each file contains:
 * a function to translate the dataset for the archetype into a format that can be used by the model
     * the function takes in the path to the dataset and the path to save the translated dataset to
     * the function loads the dataset, translates it into a format that can be used by the model, and saves it to the specified path
-    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a binary label (0 or 1)
+    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a label (binary 0/1 for classification, or a continuous float for regression)
     * for `to_mlp_example.py`, feature dimensionality is validated against `config.data.input_dim`
 
 ### Data Generation
@@ -40,7 +44,7 @@ Each file contains:
 * a function to procedurally generate the dataset for the archetype
     * the function takes in the number of samples to generate and the path to save the generated dataset to
     * the function generates the dataset and saves it to the specified path
-    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N, a binary label (0 or 1), and a label for the vector stating what type of data it is (an enum specified in `data_generation/label.py`)
+    * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N, a label (binary 0/1 for classification, or a continuous float for regression), and a label for the vector stating what type of data it is (an enum specified in `data_generation/label.py`)
 
 Current MLP example generator behavior:
 * generated vectors are unscaled and unshifted
@@ -48,7 +52,7 @@ Current MLP example generator behavior:
 * sampling is deterministic by seed + index
 
 ### Data
-The data module contains the datasets for each archetype. Each dataset contains a 1D vector of size N and a binary label (0 or 1), with a type for the vector stating what type of data it is. The label is one of the following enums:
+The data module contains the datasets for each archetype. Each dataset contains a 1D vector of size N and a label (binary 0/1 for classification, or a continuous float for regression), with a type for the vector stating what type of data it is. The label is one of the following enums:
 ```python
 class Label(Enum):
     DEFAULT = 0
@@ -70,6 +74,7 @@ The evaluation module is used to assess the performance of each model on each ar
 Current implementation note: only the `mlp` + `mlp_example` pair is fully implemented; other model/archetype combinations are currently returned as skeleton placeholders (`status=skipped`).
 
 Evaluator implementation details:
+* dynamically reads the archetype to determine the evaluation task (e.g., `mathematical` triggers regression/MSE, while `relational` triggers classification/Accuracy).
 * uses a Lightning `DataModule` for split + dataloaders
 * dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gnn"` to support batched PyG `Data` objects
 * dataloader workers are controlled by `config.data.num_workers`
@@ -109,11 +114,14 @@ Common notebook experiments:
 Dataset-size comparison demo (in `notebooks/mlp_example.py`):
 * set a min size, max size, and step
 * run the size sweep section to execute evaluator runs for each size
-* review the generated table (`num_samples`, `test_acc`, `test_loss`)
+* review the generated table (`num_samples`, `test_metric`, `test_loss`)
 * inspect the plotted trend: dataset size vs metrics
 
 How to interpret the plot:
-* if `test_acc` increases and stabilizes as size grows, additional data is helping and then saturating
+* if `test_metric` improves (Accuracy goes up, or MSE goes down) and stabilizes as size grows, additional data is helping and then saturating
+
+How to interpret the plot:
+* if `test_metric` increases and stabilizes as size grows, additional data is helping and then saturating
 * if `test_loss` decreases then plateaus, the current model may be near its capacity under this setup
 * if curves are noisy across nearby sizes, increase epochs or run multiple seeds and compare averages
 * use this as a planning tool for choosing sample sizes before expensive full-matrix runs
@@ -144,10 +152,10 @@ The following parameters/hyperparameters are standardized across all archetypes 
 ## Getting it to run
 Install dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
 ```bash
-# add torch, torch_geometric, torchvision, torchaudio, and lightning from the CUDA 12.1 PyTorch index
-uv add torch torch_geometric torchvision torchaudio lightning --index-url https://download.pytorch.org/whl/cu121
-# add marimo and matplotlib for notebooks
-uv add marimo matplotlib
+# add pandas, sk torch, torch_geometric, torchvision, torchaudio, and lightning from the CUDA 12.1 PyTorch index
+uv add pandas torch torch_geometric torchvision torchaudio lightning --index-url https://download.pytorch.org/whl/cu121
+# add marimo, matplotlib, and scikit-learn for notebooks
+uv add marimo matplotlib scikit-learn
 uv sync
 # activate venv
 .venv\Scripts\activate
@@ -210,8 +218,3 @@ If you specifically want to run the current top-level `main.py` placeholder:
 ```bash
 uv run python main.py
 ```
-
-### TODO: Experiment Automation
-- [ ] Create a run_experiments.sh script to automate interval testing for dataset sizes.
-
-- [ ] The script should loop over the --num-samples argument (e.g., from 1000 to 5000) and save the evaluation outputs to a central CSV or logs folder so we can plot performance vs. dataset size.

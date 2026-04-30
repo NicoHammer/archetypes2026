@@ -12,6 +12,7 @@ def _():
 
     import marimo as mo
     import torch
+    import torch.nn.functional as F
 
     repo_root = Path(__file__).resolve().parents[1]
     repo_root_str = str(repo_root)
@@ -25,6 +26,7 @@ def _():
     from translation.to_mlp_example import translate_mlp_example_dataset
 
     return (
+        F,
         MLP,
         Path,
         config,
@@ -47,7 +49,7 @@ def _(mo):
     - translating to model-ready samples
     - checking dataset quality
     - visualizing distributions and label balance with plots
-    - running lightweight experiment sweeps (for example, varying noise)
+    - running lightweight experiment sweeps (e.g., varying noise)
     - running a model forward-pass smoke test
 
     Use it before full evaluator runs to catch data/shape/config regressions quickly.
@@ -146,8 +148,8 @@ def _(mo):
     mo.md("""
     ## Plotting and Experiment Support
 
-    This notebook supports matplotlib-based visualizations.
-    If matplotlib is not installed, plotting cells will show a helpful message.
+    This notebook supports matplotlib-based visualizations and scikit-learn diagnostics.
+    If the libraries are not installed, plotting cells will show a helpful message.
     """)
     return
 
@@ -158,7 +160,106 @@ def _():
         import matplotlib.pyplot as plt
     except ImportError:
         plt = None
-    return (plt,)
+
+    try:
+        import sklearn
+    except ImportError:
+        sklearn = None
+    return plt, sklearn
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Dimensionality Reduction (PCA & t-SNE)
+
+    To understand how separable our generated dataset is, we project the high-dimensional features down to 2D space.
+    - **PCA** shows linear separability.
+    - **t-SNE** shows non-linear, local cluster structures.
+    """)
+    return
+
+
+@app.cell
+def _(mo, plt, sklearn, xs, ys):
+    mo.stop(
+        plt is None or sklearn is None,
+        mo.md(
+            "Install matplotlib and scikit-learn to enable plots: `uv add matplotlib scikit-learn` then rerun this notebook."
+        ),
+    )
+
+    from sklearn.decomposition import PCA
+    from sklearn.manifold import TSNE
+
+    _xs_np = xs.cpu().numpy()
+    _ys_np = ys.cpu().numpy()
+
+    _pca = PCA(n_components=2)
+    _xs_pca = _pca.fit_transform(_xs_np)
+
+    _tsne = TSNE(n_components=2, random_state=42, perplexity=30)
+    _xs_tsne = _tsne.fit_transform(_xs_np)
+
+    _fig_dr, _axes_dr = plt.subplots(1, 2, figsize=(12, 5))
+
+    _scatter_pca = _axes_dr[0].scatter(
+        _xs_pca[:, 0], _xs_pca[:, 1], c=_ys_np, cmap="coolwarm", alpha=0.7, s=15
+    )
+    _axes_dr[0].set_title("PCA Projection")
+    _axes_dr[0].set_xlabel("Principal Component 1")
+    _axes_dr[0].set_ylabel("Principal Component 2")
+    _axes_dr[0].grid(True, alpha=0.3)
+
+    _scatter_tsne = _axes_dr[1].scatter(
+        _xs_tsne[:, 0], _xs_tsne[:, 1], c=_ys_np, cmap="coolwarm", alpha=0.7, s=15
+    )
+    _axes_dr[1].set_title("t-SNE Projection")
+    _axes_dr[1].set_xlabel("t-SNE Dimension 1")
+    _axes_dr[1].set_ylabel("t-SNE Dimension 2")
+    _axes_dr[1].grid(True, alpha=0.3)
+
+    _cbar = _fig_dr.colorbar(
+        _scatter_tsne, ax=_axes_dr.ravel().tolist(), orientation="vertical"
+    )
+    _cbar.set_ticks([0, 1])
+    _cbar.set_ticklabels(["Class 0", "Class 1"])
+    _cbar.set_label("Label")
+
+    _fig_dr
+    return
+
+
+@app.cell
+def _(mo, plt, xs, ys):
+    mo.stop(plt is None, None)
+
+    midpoint = xs.shape[1] // 2
+    signals = xs[:, :midpoint].sum(dim=1) - xs[:, midpoint:].sum(dim=1)
+
+    _signals_np = signals.cpu().numpy()
+    _ys_np = ys.long().cpu().numpy()
+
+    _fig_sig, _ax_sig = plt.subplots(figsize=(9, 5))
+
+    _ax_sig.hist(
+        _signals_np[_ys_np == 0], bins=30, alpha=0.6, label="Class 0 (Signal <= 0)"
+    )
+    _ax_sig.hist(
+        _signals_np[_ys_np == 1], bins=30, alpha=0.6, label="Class 1 (Signal > 0)"
+    )
+    _ax_sig.axvline(
+        0, color="black", linestyle="--", lw=2, label="Decision Boundary (0.0)"
+    )
+
+    _ax_sig.set_title("1D Projection onto the True Signal Axis")
+    _ax_sig.set_xlabel("Raw Split-Sum Value")
+    _ax_sig.set_ylabel("Number of Samples")
+    _ax_sig.legend()
+    _ax_sig.grid(True, alpha=0.3)
+
+    _fig_sig
+    return
 
 
 @app.cell
@@ -190,6 +291,7 @@ def _(mo, plt, torch, xs, ys):
 def _(config, generate_mlp_example_dataset, mo, plt, torch):
     _noise_grid = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3]
     _positive_rates = []
+
     for _noise in _noise_grid:
         _noise_samples = generate_mlp_example_dataset(
             num_samples=256,
@@ -221,6 +323,7 @@ def _(config, generate_mlp_example_dataset, mo, plt, torch):
     _ax_noise.set_ylabel("positive_rate")
     _ax_noise.grid(True, alpha=0.3)
     _fig_noise.tight_layout()
+
     _fig_noise
     return
 
@@ -230,8 +333,7 @@ def _(mo):
     mo.md("""
     ## Dataset Size Comparison Demo
 
-    This experiment runs the evaluator at multiple dataset sizes and compares
-    resulting test metrics on a plot.
+    This experiment runs the evaluator at multiple dataset sizes and compares resulting test metrics on a plot.
 
     Notes:
     - keep epochs small for quick iteration
@@ -290,20 +392,24 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
             {
                 "num_samples": _n,
                 "status": _r.status,
-                "test_acc": None if _r.test_acc is None else float(_r.test_acc),
+                "test_metric": None
+                if _r.test_metric is None
+                else float(_r.test_metric),
                 "test_loss": None if _r.test_loss is None else float(_r.test_loss),
             }
         )
 
     _table_md = [
-        "| num_samples | status | test_acc | test_loss |",
+        "| num_samples | status | test_metric | test_loss |",
         "|---:|:---:|---:|---:|",
     ]
     for _row in results:
-        _acc_str = "-" if _row["test_acc"] is None else f"{_row['test_acc']:.4f}"
+        _metric_str = (
+            "-" if _row["test_metric"] is None else f"{_row['test_metric']:.4f}"
+        )
         _loss_str = "-" if _row["test_loss"] is None else f"{_row['test_loss']:.4f}"
         _table_md.append(
-            f"| {_row['num_samples']} | {_row['status']} | {_acc_str} | {_loss_str} |"
+            f"| {_row['num_samples']} | {_row['status']} | {_metric_str} | {_loss_str} |"
         )
 
     _table_out = mo.md("## Dataset Size Sweep Results\n" + "\n".join(_table_md))
@@ -319,35 +425,40 @@ def _(mo, plt, results):
         r_
         for r_ in results
         if r_["status"] == "ok"
-        and r_["test_acc"] is not None
+        and r_["test_metric"] is not None
         and r_["test_loss"] is not None
     ]
     mo.stop(not _size_valid, mo.md("No valid results to plot yet."))
 
     _size_xs_plot = [r_["num_samples"] for r_ in _size_valid]
-    _size_acc = [r_["test_acc"] for r_ in _size_valid]
+    _size_metric = [r_["test_metric"] for r_ in _size_valid]
     _size_loss = [r_["test_loss"] for r_ in _size_valid]
 
     _size_summary = ""
     if plt is None:
         _size_summary = "\n".join(
             [
-                f"- n={n_}: acc={a_:.4f}, loss={l_:.4f}"
-                for n_, a_, l_ in zip(_size_xs_plot, _size_acc, _size_loss)
+                f"- n={n_}: metric={m_:.4f}, loss={l_:.4f}"
+                for n_, m_, l_ in zip(_size_xs_plot, _size_metric, _size_loss)
             ]
         )
     mo.stop(plt is None, mo.md("## Size vs Metrics (Text Summary)\n" + _size_summary))
 
     fig_size, ax1 = plt.subplots(figsize=(8, 4.5))
     ax2 = ax1.twinx()
-    ax1.plot(_size_xs_plot, _size_acc, marker="o", color="tab:blue", label="test_acc")
+
+    ax1.plot(
+        _size_xs_plot, _size_metric, marker="o", color="tab:blue", label="test_metric"
+    )
     ax2.plot(_size_xs_plot, _size_loss, marker="s", color="tab:red", label="test_loss")
+
     ax1.set_xlabel("num_samples")
-    ax1.set_ylabel("test_acc", color="tab:blue")
+    ax1.set_ylabel("test_metric", color="tab:blue")
     ax2.set_ylabel("test_loss", color="tab:red")
     ax1.set_title("Dataset Size vs Evaluation Metrics")
     ax1.grid(True, alpha=0.3)
     fig_size.tight_layout()
+
     fig_size
     return
 
@@ -409,6 +520,7 @@ def _(
     _interactive_y_vals = torch.tensor(
         [y for _, y, _ in _interactive_samples], dtype=torch.float32
     )
+
     mo.md(
         f"""
         ### Interactive Result
@@ -422,18 +534,61 @@ def _(
 
 
 @app.cell
-def _(MLP, config, torch, xs):
-    model = MLP(
+def _(F, MLP, config, mo, torch, xs, ys):
+    model_cls = MLP(
         input_dim=config.data.input_dim,
         hidden_dims=config.mlp.hidden_dims,
         dropout=config.mlp.dropout,
         learning_rate=config.training.learning_rate,
         weight_decay=config.training.weight_decay,
+        task_type="classification",
     )
 
+    model_reg = MLP(
+        input_dim=config.data.input_dim,
+        hidden_dims=config.mlp.hidden_dims,
+        dropout=config.mlp.dropout,
+        learning_rate=config.training.learning_rate,
+        weight_decay=config.training.weight_decay,
+        task_type="regression",
+    )
+
+    batch_x = xs[:8]
+    batch_y = ys[:8]
+    y_target = batch_y.float().view(-1, 1)
+
+    # Bypass _shared_step to run the forward pass and metrics without triggering Trainer loops
     with torch.no_grad():
-        logits = model(xs[:8])
-    return (logits,)
+        logits_cls = model_cls(batch_x)
+        loss_cls = F.binary_cross_entropy_with_logits(logits_cls, y_target)
+
+        logits_reg = model_reg(batch_x)
+        loss_reg = F.mse_loss(logits_reg, y_target)
+
+    true_labels = [int(y.item()) for y in batch_y]
+
+    mo.md(
+        f"""
+        ### Classification vs. Regression Smoke Test
+
+        **True Labels (Binary):** `{true_labels}`
+
+        ---
+
+        #### Model 1: Standard Classification
+        - **Task Type:** `{model_cls.task_type}`
+        - **Loss Function:** `BCEWithLogitsLoss`
+        - **Calculated Loss:** `{loss_cls.item():.4f}`
+        - **Raw Logits:** `{[round(float(v), 4) for v in logits_cls.flatten()]}`
+
+        #### Model 2: Least-Squares Classification (Regression)
+        - **Task Type:** `{model_reg.task_type}`
+        - **Loss Function:** `MSELoss`
+        - **Calculated Loss:** `{loss_reg.item():.4f}`
+        - **Raw Output:** `{[round(float(v), 4) for v in logits_reg.flatten()]}`
+        """
+    )
+    return batch_y, logits_cls
 
 
 @app.cell
@@ -445,6 +600,7 @@ def _(MLP, config, mo, plt, time, torch, xs):
 
     rows = []
     batch = xs[:64]
+
     for name, hidden_dims in candidates:
         candidate_model = MLP(
             input_dim=config.data.input_dim,
@@ -457,6 +613,7 @@ def _(MLP, config, mo, plt, time, torch, xs):
         params_count = sum(
             p.numel() for p in candidate_model.parameters() if p.requires_grad
         )
+
         with torch.no_grad():
             _ = candidate_model(batch)
             t0 = time.perf_counter()
@@ -492,12 +649,15 @@ def _(MLP, config, mo, plt, time, torch, xs):
     latencies = [r_["avg_forward_ms"] for r_ in rows]
 
     fig_cmp, axes_cmp = plt.subplots(1, 2, figsize=(11, 4))
+
     axes_cmp[0].bar(names, params_arr)
     axes_cmp[0].set_title("Ablation: Parameter Count")
     axes_cmp[0].set_ylabel("trainable params")
+
     axes_cmp[1].bar(names, latencies)
     axes_cmp[1].set_title("Ablation: Avg Forward Latency")
     axes_cmp[1].set_ylabel("milliseconds (batch=64)")
+
     fig_cmp.tight_layout()
     fig_cmp
     return
@@ -545,15 +705,65 @@ def _(mo, threshold_value, torch, xs, ys):
 
 
 @app.cell
-def _(logits, mo):
-    mo.md(f"""
-    ## Forward Pass Smoke Test
+def _(mo):
+    mo.md("""
+    ## Advanced Diagnostics
 
-    - output shape for 8 samples: **{tuple(logits.shape)}**
-    - first logits: **{[round(float(v), 4) for v in logits.flatten()[:5]]}**
+    ### Feature-Label Correlation
+    This profile calculates the linear correlation between each feature dimension and the binary label across the entire dataset. For our split-sum rule, we should see a clear "step" pattern: positive correlation for the first half, and negative correlation for the second half.
 
-    If the output shape is `(8, 1)`, tensor dimensions are wired correctly.
+    ### ROC Curve (Model Performance)
+    The ROC curve plots the model's performance across all possible classification thresholds. An untrained model will follow the diagonal (AUC ≈ 0.5), while a perfectly trained model will hug the top left corner (AUC = 1.0).
     """)
+    return
+
+
+@app.cell
+def _(batch_y, logits_cls, mo, plt, sklearn, torch, xs, ys):
+    mo.stop(plt is None or sklearn is None, None)
+    from sklearn.metrics import roc_curve, auc
+
+    _fig_adv, _axes_adv = plt.subplots(1, 2, figsize=(12, 5))
+
+    _x_centered = xs - xs.mean(dim=0)
+    _y_centered = ys - ys.mean()
+    _covariance = (_x_centered * _y_centered.unsqueeze(1)).mean(dim=0)
+    _correlation = _covariance / (xs.std(dim=0) * ys.std())
+
+    _axes_adv[0].bar(
+        range(len(_correlation)),
+        _correlation.cpu().numpy(),
+        color="tab:purple",
+        alpha=0.8,
+    )
+    _axes_adv[0].axhline(0, color="black", lw=1)
+    _axes_adv[0].set_title("Feature-Label Correlation Profile")
+    _axes_adv[0].set_xlabel("Feature Dimension")
+    _axes_adv[0].set_ylabel("Pearson Correlation")
+    _axes_adv[0].grid(True, alpha=0.3)
+
+    _probs = torch.sigmoid(logits_cls).flatten().detach().cpu().numpy()
+    _targets = batch_y.cpu().numpy()
+
+    _fpr, _tpr, _thresholds = roc_curve(_targets, _probs)
+    _roc_auc = auc(_fpr, _tpr)
+
+    _axes_adv[1].plot(
+        _fpr, _tpr, color="darkorange", lw=2, label=f"ROC curve (AUC = {_roc_auc:.2f})"
+    )
+    _axes_adv[1].plot(
+        [0, 1], [0, 1], color="navy", lw=2, linestyle="--", label="Random Guess"
+    )
+    _axes_adv[1].set_xlim([0.0, 1.0])
+    _axes_adv[1].set_ylim([0.0, 1.05])
+    _axes_adv[1].set_xlabel("False Positive Rate")
+    _axes_adv[1].set_ylabel("True Positive Rate")
+    _axes_adv[1].set_title("Receiver Operating Characteristic (Smoke Test Batch)")
+    _axes_adv[1].legend(loc="lower right")
+    _axes_adv[1].grid(True, alpha=0.3)
+
+    _fig_adv.tight_layout()
+    _fig_adv
     return
 
 

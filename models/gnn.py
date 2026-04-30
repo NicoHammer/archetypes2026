@@ -16,8 +16,11 @@ class GNN(ArchetypeModel):
         learning_rate: float,
         weight_decay: float,
         dropout: float = 0.1,
+        task_type: str = "classification",
     ) -> None:
-        super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
+        super().__init__(
+            learning_rate=learning_rate, weight_decay=weight_decay, task_type=task_type
+        )
         self.save_hyperparameters()
 
         # TODO: Define GNN layers (e.g., GCNConv, GATConv, SAGEConv)
@@ -48,11 +51,15 @@ class GNN(ArchetypeModel):
 
         logits = self(x, edge_index, batch_idx)
 
-        loss = F.binary_cross_entropy_with_logits(logits, y)
-        preds = torch.sigmoid(logits)
+        if self.task_type == "classification":
+            loss = F.binary_cross_entropy_with_logits(logits, y)
+            preds = torch.sigmoid(logits)
+        else:
+            loss = F.mse_loss(logits, y)
+            preds = logits
 
-        acc_metric = getattr(self, f"{stage}_acc")
-        acc_metric(preds, y)
+        metric_fn = getattr(self, f"{stage}_metric")
+        metric_val = metric_fn(preds, y)
 
         batch_size = y.size(0)
         self.log(
@@ -64,8 +71,8 @@ class GNN(ArchetypeModel):
             batch_size=batch_size,
         )
         self.log(
-            f"{stage}_acc",
-            acc_metric,
+            f"{stage}_metric",
+            metric_val,
             on_step=False,
             on_epoch=True,
             prog_bar=True,

@@ -6,28 +6,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import lightning.pytorch as pl
+import pandas as pd
 import torch
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
+from lightning.pytorch.loggers import CSVLogger
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
-import pandas as pd
-from lightning.pytorch.loggers import CSVLogger
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gnn_gen import generate_gnn_dataset
+from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from models.cnn import CNN
 from models.gnn import GNN
-from data_generation.kan_gen import generate_kan_dataset
+from models.kan import KAN
 from models.mlp import MLP
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gnn import translate_gnn_dataset
-from models.kan import KAN
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
-
-import warnings
 
 warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
@@ -50,7 +48,8 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
     ("gnn", "relational"),
-    ("kan", "mathematical"), ("mlp", "mathematical"),
+    ("kan", "mathematical"),
+    ("mlp", "mathematical"),
 }
 
 
@@ -205,9 +204,9 @@ class EvalResult:
     archetype: str
     status: str
     test_loss: float | None = None
-    test_acc: float | None = None
+    test_metric: float | None = None
     note: str | None = None
-    model_obj: pl.LightningModule | None = None 
+    model_obj: pl.LightningModule | None = None
     metrics_df: pd.DataFrame | None = None
 
 
@@ -233,7 +232,7 @@ def _count_parameters(model: pl.LightningModule) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
-def _build_model(model_name: str) -> pl.LightningModule:
+def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
     if model_name == "mlp":
         num_hidden_layers = len(config.mlp.hidden_dims)
 
@@ -249,6 +248,7 @@ def _build_model(model_name: str) -> pl.LightningModule:
             dropout=config.mlp.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
+            task_type=task_type,
         )
 
     if model_name == "cnn":
@@ -257,6 +257,7 @@ def _build_model(model_name: str) -> pl.LightningModule:
             dropout=config.mlp.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
+            task_type=task_type,
         )
 
     if model_name == "gnn":
@@ -274,6 +275,7 @@ def _build_model(model_name: str) -> pl.LightningModule:
             dropout=config.gnn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
+            task_type=task_type,
         )
 
     if model_name == "kan":
@@ -284,6 +286,7 @@ def _build_model(model_name: str) -> pl.LightningModule:
             weight_decay=config.training.weight_decay,
             grid_size=config.kan.grid_size,
             spline_order=config.kan.spline_order,
+            task_type=task_type,
         )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
@@ -343,7 +346,7 @@ def _ensure_translated_dataset(
         elif model_name == "gnn":
             translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "cnn":
-            translate_cnn_dataset(source_path=raw_path, target_path=translated_path)        
+            translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "kan":
             translate_kan_dataset(source_path=raw_path, target_path=translated_path)
 
@@ -386,7 +389,8 @@ def evaluate_pair(
         model_name=model_name,
     )
 
-    model = _build_model(model_name)
+    task_type = "regression" if archetype == "mathematical" else "classification"
+    model = _build_model(model_name, task_type)
 
     param_count = _count_parameters(model)
     if param_count > config.budget.max_parameters:
@@ -394,7 +398,7 @@ def evaluate_pair(
             f"Model {model_name} has {param_count} parameters, "
             f"which exceeds the global budget of {config.budget.max_parameters}!"
         )
-    
+
     logger = CSVLogger(save_dir="logs", name=f"{model_name}_{archetype}")
 
     trainer = pl.Trainer(
@@ -423,7 +427,10 @@ def evaluate_pair(
         archetype=archetype,
         status="ok",
         test_loss=float(metrics.get("test_loss")) if "test_loss" in metrics else None,
-        test_acc=float(metrics.get("test_acc")) if "test_acc" in metrics else None,model_obj=model,
+        test_metric=float(metrics.get("test_metric"))
+        if "test_metric" in metrics
+        else None,
+        model_obj=model,
         metrics_df=metrics_df,
     )
 
@@ -446,7 +453,7 @@ def _print_summary(results: list[EvalResult]) -> None:
         base = f"model={result.model:11} archetype={result.archetype:13} status={result.status:7}"
         if result.status == "ok":
             print(
-                f"{base} test_loss={result.test_loss:.4f} test_acc={result.test_acc:.4f}"
+                f"{base} test_loss={result.test_loss:.4f} test_metric={result.test_metric:.4f}"
             )
         else:
             print(f"{base} note={result.note}")

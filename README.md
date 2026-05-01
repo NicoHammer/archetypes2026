@@ -1,15 +1,16 @@
 # CSE RP Deep-Learning Archetypes
-This project contains a collection of deep learning problem archetypes for RNNs, CNNs, GNNs, KANs, and Transformers.
+This project contains a collection of deep learning problem archetypes for RNNs, CNNs, GCNs, KANs, and Transformers.
 Models and archetypes (datasets) defined for each of the architectures. To allow for a fair evaluation of each model on each archetype, a translation module is included to convert each archetype into a format that can be used by each model. Finally, an evaluation module is included to evaluate the performance of each model on each archetype.
 
 ## Libraries
-- PyTorch Geometric (PyG, used for GNN baseline architecture and batched graph processing)
+- PyTorch Geometric (PyG, used for GCN baseline architecture and batched graph processing)
 - Lightning (PyTorch Lightning package, used for training/validation/testing)
 - TorchMetrics (used for standardized metric implementations across models and archetypes)
 - Pandas (used for data manipulation and analysis in notebooks)
 - Matplotlib (used for data visualization in notebooks)
 - skickit-learn (used for additional metrics and data processing utilities in notebooks)
 - Marimo (interactive notebooks for data exploration, model diagnostics, and experiment reporting)
+- networkx (used for graph visualization in notebooks)
 - [Training](https://lightning.ai/docs/pytorch/stable/model/train_model_basic.html)
 
 
@@ -76,7 +77,7 @@ Current implementation note: only the `mlp` + `mlp_example` pair is fully implem
 Evaluator implementation details:
 * dynamically reads the archetype to determine the evaluation task (e.g., `mathematical` triggers regression/MSE, while `relational` triggers classification/Accuracy).
 * uses a Lightning `DataModule` for split + dataloaders
-* dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gnn"` to support batched PyG `Data` objects
+* dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gcn"` to support batched PyG `Data` objects
 * dataloader workers are controlled by `config.data.num_workers`
 * enforces global model budgets before training:
     * `config.budget.max_layers`
@@ -146,16 +147,16 @@ The following parameters/hyperparameters are standardized across all archetypes 
 * global layer budget: `config.budget.max_layers` (default: 5)
 * MLP-specific hidden architecture: `config.mlp.hidden_dims` (default: `(64, 64)`)
 * MLP-specific dropout: `config.mlp.dropout` (default: `0.1`)
-* GNN-specific hidden architecture: `config.gnn.hidden_dims` (default: `(64, 64)`)
-* GNN-specific dropout: `config.gnn.dropout` (default: `0.1`)
+* GCN-specific hidden architecture: `config.gcn.hidden_dims` (default: `(64, 64)`)
+* GCN-specific dropout: `config.gcn.dropout` (default: `0.1`)
 
 ## Getting it to run
 Install dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
 ```bash
 # add pandas, sk torch, torch_geometric, torchvision, torchaudio, and lightning from the CUDA 12.1 PyTorch index
 uv add pandas torch torch_geometric torchvision torchaudio lightning --index-url https://download.pytorch.org/whl/cu121
-# add marimo, matplotlib, and scikit-learn for notebooks
-uv add marimo matplotlib scikit-learn
+# add marimo, matplotlib, networkx, and scikit-learn for notebooks
+uv add marimo matplotlib networkx scikit-learn
 uv sync
 # activate venv
 .venv\Scripts\activate

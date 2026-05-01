@@ -44,13 +44,13 @@ class MLPConfig:
 
 
 @dataclass
-class GNNConfig:
-    """Tunable hyperparameters specifically for the GNN."""
+class GCNConfig:
+    """Tunable hyperparameters specifically for the GCN."""
 
     hidden_dims: tuple[int, ...] = (64, 64)
     dropout: float = 0.1
 
-    # TODO: Expand this with GNN-specific hyperparameters, such as:
+    # TODO: Expand this with GCN-specific hyperparameters, such as:
     # conv_type: str = "gcn"       # e.g., "gcn", "gat", "sage"
     # pooling_type: str = "mean"   # e.g., "mean", "max", "add"
     # num_heads: int = 1           # used if conv_type == "gat"
@@ -59,7 +59,7 @@ class GNNConfig:
 @dataclass
 class KANConfig:
     """Tunable hyperparameters specifically for the KAN."""
-    
+
     hidden_dims: tuple[int, ...] = (32, 32)
     # TODO: Runan - explore hyperparameters
     grid_size: int = 5
@@ -80,7 +80,8 @@ class ProjectConfig:
 
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
-    gnn: GNNConfig = field(default_factory=GNNConfig)
+    gcn: GCNConfig = field(default_factory=GCNConfig)
     kan: KANConfig = field(default_factory=KANConfig)
+
 
 config = ProjectConfig()

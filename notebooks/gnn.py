@@ -7,570 +7,412 @@ app = marimo.App()
 @app.cell
 def _():
     import sys
-    import time
     from pathlib import Path
 
     import marimo as mo
     import torch
+    import torch.nn.functional as F
+    from torch_geometric.loader import DataLoader
 
     repo_root = Path(__file__).resolve().parents[1]
     repo_root_str = str(repo_root)
     if repo_root_str not in sys.path:
         sys.path.insert(0, repo_root_str)
 
-    from config import config
-    from data_generation.gnn_gen import generate_gnn_dataset
-    from evaluation.archetype_eval import evaluate_pair
-    from models.gnn import GNN
-    from translation.to_gnn import translate_gnn_dataset
+    import matplotlib.pyplot as plt
+    import networkx as nx
+    from data_generation.gcn_gen import generate_gcn_dataset
+    from models.gcn import GCN
+    from translation.to_gcn import translate_gcn_dataset
 
     return (
-        GNN,
-        Path,
-        config,
-        evaluate_pair,
-        generate_gnn_dataset,
+        DataLoader,
+        F,
+        GCN,
+        generate_gcn_dataset,
         mo,
-        time,
+        nx,
+        plt,
         torch,
-        translate_gnn_dataset,
+        translate_gcn_dataset,
     )
 
 
 @app.cell
 def _(mo):
     mo.md("""
-    # GNN Development Notebook
+    # GCN Independent Exploration & Research Lab
 
-    This notebook is a fast iteration surface for:
-    - generating raw archetype data
-    - translating to model-ready samples
-    - checking dataset quality
-    - visualizing distributions and label balance with plots
-    - running lightweight experiment sweeps (for example, varying noise)
-    - running a model forward-pass smoke test
+    This notebook serves as an independent experimental surface for the GCN archetype.
+    **It explicitly bypasses the global `config.py`** to allow rapid, isolated manipulation of:
+    - Hidden capacity (Parameters)
+    - Dataset size (Sample limits)
+    - Feature corruption (Noise levels)
 
-    Use it before full evaluator runs to catch data/shape/config regressions quickly.
+    It includes a lightweight, built-in PyTorch training loop to instantly visualize learning curves and generate the 2D sweep heuristics required for the thesis methodology.
     """)
     return
 
 
 @app.cell
-def _(Path, config, mo):
-    data_dir = Path("data")
-    raw_path = data_dir / "relational_raw.pt"
-    translated_path = data_dir / "relational.pt"
-
-    mo.md(
-        f"""
-        ## Active Configuration
-
-        - input_dim: **{config.data.input_dim}**
-        - batch_size: **{config.data.batch_size}**
-        - max_epochs: **{config.training.max_epochs}**
-        - gnn.hidden_dims: **{config.gnn.hidden_dims}**
-        - gnn.dropout: **{config.gnn.dropout}**
-
-        Dataset files:
-        - raw: `{raw_path}`
-        - translated: `{translated_path}`
-        """
-    )
-    return raw_path, translated_path
+def _(mo):
+    mo.md("""
+    ### 1. Global Experiment Controls
+    Adjust these to set the baseline for the dataset and the single-run training loop.
+    """)
+    return
 
 
 @app.cell
-def _(
-    config,
-    generate_gnn_dataset,
-    raw_path,
-    translate_gnn_dataset,
-    translated_path,
-):
-    num_samples = 512
-    _ = generate_gnn_dataset(
-        num_samples=num_samples,
-        save_path=raw_path,
-        n=config.data.input_dim,
+def _(mo):
+    ui_samples = mo.ui.slider(
+        start=128, stop=2048, step=128, value=512, label="Base Dataset Size"
+    )
+    ui_noise = mo.ui.slider(
+        start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std)"
+    )
+    ui_epochs = mo.ui.slider(
+        start=1, stop=50, step=1, value=20, label="Training Epochs"
+    )
+    ui_hidden = mo.ui.slider(
+        start=8, stop=128, step=8, value=32, label="GCN Hidden Width"
+    )
+    ui_lr = mo.ui.number(value=0.005, step=0.001, label="Learning Rate")
+
+    controls = mo.vstack([ui_samples, ui_noise, ui_epochs, ui_hidden, ui_lr])
+    controls
+    return ui_epochs, ui_hidden, ui_lr, ui_noise, ui_samples
+
+
+@app.cell
+def _(generate_gcn_dataset, translate_gcn_dataset, ui_noise, ui_samples):
+    _raw = generate_gcn_dataset(
+        num_samples=ui_samples.value,
+        save_path="data/_tmp_notebook_raw.pt",
+        n=64,
+        noise_std=ui_noise.value,
         seed=42,
     )
-    translated = translate_gnn_dataset(raw_path, translated_path)
-    return num_samples, translated
+
+    base_pyg_data = translate_gcn_dataset(
+        "data/_tmp_notebook_raw.pt", "data/_tmp_notebook.pt"
+    )
+    return (base_pyg_data,)
 
 
 @app.cell
-def _(mo, num_samples, raw_path, translated):
-    mo.md(f"""
-    ## Data Generation Complete
+def _(base_pyg_data, mo, nx, plt):
+    mo.md("### 2. Topological Rule Verification")
 
-    - generated raw samples: **{num_samples}**
-    - translated samples: **{len(translated)}**
-    - raw path: `{raw_path}`
-    """)
+    pos_graph = next(g for g in base_pyg_data if g.y.item() == 1.0)
+    neg_graph = next(g for g in base_pyg_data if g.y.item() == 0.0)
+
+    figs = []
+
+    for _data, _title in [
+        (pos_graph, "Positive Class (3-Clique)"),
+        (neg_graph, "Negative Class (Star Graph)"),
+    ]:
+        _fig, _ax = plt.subplots(figsize=(7, 6))
+
+        _G = nx.Graph()
+        _nodes = list(range(_data.num_nodes))
+        _G.add_nodes_from(_nodes)
+
+        _edges = _data.edge_index.t().tolist()
+        for _u, _v in _edges:
+            _G.add_edge(_u, _v)
+
+        _features = _data.x.flatten().tolist()
+        _labels = {i: f"{i}\n({_features[i]:.2f})" for i in _nodes}
+
+        _pos = nx.circular_layout(_G)
+
+        nx.draw(
+            _G,
+            _pos,
+            ax=_ax,
+            labels=_labels,
+            node_color="lightblue",
+            edge_color="gray",
+            node_size=1600,
+            font_size=8,
+            font_weight="bold",
+        )
+        _ax.set_title(_title)
+        _fig.tight_layout()
+        figs.append(_fig)
+
+    display_graphs = mo.hstack(figs, justify="space-around", wrap=True)
+    display_graphs
     return
 
 
 @app.cell
-def _(torch, translated):
-    xs = torch.stack([x for x, _ in translated])
-    ys = torch.tensor([y for _, y in translated], dtype=torch.float32)
+def _(DataLoader, F, GCN, torch):
+    def train_and_evaluate(pyg_data_list, hidden_width, epochs, lr, silent=True):
+        """Self-contained training loop to bypass PyTorch Lightning overhead in the notebook."""
+        split_idx = int(len(pyg_data_list) * 0.8)
+        train_data = pyg_data_list[:split_idx]
+        val_data = pyg_data_list[split_idx:]
 
-    stats = {
-        "num_samples": int(xs.shape[0]),
-        "input_dim": int(xs.shape[1]),
-        "x_min": float(xs.min()),
-        "x_max": float(xs.max()),
-        "x_mean": float(xs.mean()),
-        "x_std": float(xs.std()),
-        "positive_rate": float(ys.mean()),
-    }
-    return stats, xs, ys
+        train_loader = DataLoader(train_data, batch_size=32, shuffle=True)
+        val_loader = DataLoader(val_data, batch_size=32, shuffle=False)
+
+        model = GCN(
+            node_dim=1,
+            hidden_dims=[hidden_width, hidden_width],  # 2-layer GCN
+            learning_rate=lr,
+            weight_decay=1e-5,
+            dropout=0.0,
+        )
+
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-5)
+
+        history = {"loss": [], "val_acc": []}
+
+        for epoch in range(epochs):
+            model.train()
+            epoch_loss = 0
+            for batch in train_loader:
+                optimizer.zero_grad()
+                edge_weight = getattr(batch, "edge_weight", None)
+                logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+
+                loss = F.binary_cross_entropy_with_logits(
+                    logits, batch.y.float().view(-1, 1)
+                )
+                loss.backward()
+                optimizer.step()
+                epoch_loss += loss.item()
+
+            history["loss"].append(epoch_loss / len(train_loader))
+
+            model.eval()
+            correct = 0
+            total = 0
+            with torch.no_grad():
+                for batch in val_loader:
+                    edge_weight = getattr(batch, "edge_weight", None)
+                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+                    preds = (torch.sigmoid(logits) > 0.5).float()
+                    correct += (preds == batch.y.float().view(-1, 1)).sum().item()
+                    total += batch.y.size(0)
+
+            history["val_acc"].append(correct / total if total > 0 else 0)
+
+        num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        return history, num_params
+
+    return (train_and_evaluate,)
 
 
 @app.cell
-def _(mo, stats):
-    mo.md(f"""
-    ## Dataset Sanity Checks
-
-    - samples: **{stats["num_samples"]}**
-    - dimension: **{stats["input_dim"]}**
-    - value range: **[{stats["x_min"]:.4f}, {stats["x_max"]:.4f}]**
-    - mean/std: **{stats["x_mean"]:.4f} / {stats["x_std"]:.4f}**
-    - positive label rate: **{stats["positive_rate"]:.4f}**
-    """)
-    return
-
-
-@app.cell
-def _(mo):
-    mo.md("""
-    ## Plotting and Experiment Support
-
-    This notebook supports matplotlib-based visualizations.
-    If matplotlib is not installed, plotting cells will show a helpful message.
-    """)
-    return
-
-
-@app.cell
-def _():
-    try:
-        import matplotlib.pyplot as plt
-    except ImportError:
-        plt = None
-    return (plt,)
-
-
-@app.cell
-def _(mo, plt, torch, xs, ys):
-    mo.stop(
-        plt is None,
-        mo.md(
-            "Install matplotlib to enable plots: `uv add matplotlib` then rerun this notebook."
-        ),
+def _(base_pyg_data, mo, train_and_evaluate, ui_epochs, ui_hidden, ui_lr):
+    mo.md(
+        "### 3. Baseline Training Run\nExecuting lightweight PyTorch training loop on the baseline dataset..."
     )
 
-    _fig, _axes = plt.subplots(1, 2, figsize=(11, 4))
-    _axes[0].hist(xs.flatten().cpu().numpy(), bins=40)
-    _axes[0].set_title("Feature Value Distribution")
-    _axes[0].set_xlabel("Value")
-    _axes[0].set_ylabel("Count")
+    base_history, base_params = train_and_evaluate(
+        base_pyg_data,
+        hidden_width=ui_hidden.value,
+        epochs=ui_epochs.value,
+        lr=ui_lr.value,
+    )
+    return base_history, base_params
 
-    _class_counts = torch.bincount(ys.long(), minlength=2).cpu().numpy()
-    _axes[1].bar(["class 0", "class 1"], _class_counts)
-    _axes[1].set_title("Label Balance")
-    _axes[1].set_ylabel("Count")
 
+@app.cell
+def _(base_history, base_params, plt, ui_epochs):
+    _fig, _ax1 = plt.subplots(figsize=(8, 4))
+
+    _ax1.plot(
+        range(1, ui_epochs.value + 1),
+        base_history["loss"],
+        "b-",
+        marker="o",
+        label="Train Loss",
+    )
+    _ax1.set_xlabel("Epochs")
+    _ax1.set_ylabel("BCE Loss", color="b")
+    _ax1.tick_params(axis="y", labelcolor="b")
+
+    _ax2 = _ax1.twinx()
+    _ax2.plot(
+        range(1, ui_epochs.value + 1),
+        base_history["val_acc"],
+        "g-",
+        marker="s",
+        label="Val Accuracy",
+    )
+    _ax2.set_ylabel("Accuracy", color="g")
+    _ax2.tick_params(axis="y", labelcolor="g")
+    _ax2.set_ylim(0, 1.05)
+
+    plt.title(f"Baseline Learning Curve ({base_params:,} Parameters)")
     _fig.tight_layout()
     _fig
     return
 
 
 @app.cell
-def _(config, generate_gnn_dataset, mo, plt, torch):
-    _noise_grid = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3]
-    _positive_rates = []
-    for _noise in _noise_grid:
-        _noise_samples = generate_gnn_dataset(
-            num_samples=256,
-            save_path="data/_tmp_relational_noise_sweep_raw.pt",
-            n=config.data.input_dim,
-            noise_std=_noise,
+def _(mo):
+    mo.md("""
+    ---
+    ### 4. Thesis Sub-Question: Performance vs. Dataset Size
+    How much data does the GCN need to reliably encode the topological rule?
+    """)
+    return
+
+
+@app.cell
+def _(
+    generate_gcn_dataset,
+    train_and_evaluate,
+    translate_gcn_dataset,
+    ui_epochs,
+    ui_hidden,
+    ui_lr,
+    ui_noise,
+):
+    size_sweep = [64, 128, 256, 512, 1024]
+    size_results = []
+
+    for s in size_sweep:
+        # generate temporary dataset of size `s`
+        generate_gcn_dataset(
+            num_samples=s,
+            save_path="data/_tmp_sweep_raw.pt",
+            n=64,
+            noise_std=ui_noise.value,
             seed=42,
         )
-        _noise_y_vals = torch.tensor(
-            [y for _, y, _ in _noise_samples], dtype=torch.float32
-        )
-        _positive_rates.append(float(_noise_y_vals.mean()))
-
-    _noise_summary = ""
-    if plt is None:
-        _noise_summary = "\n".join(
-            [
-                f"- noise={n:.2f}: positive_rate={r:.4f}"
-                for n, r in zip(_noise_grid, _positive_rates)
-            ]
+        _pyg_data = translate_gcn_dataset(
+            "data/_tmp_sweep_raw.pt", "data/_tmp_sweep.pt"
         )
 
-    mo.stop(plt is None, mo.md("## Noise Sweep (Text Summary)\n" + _noise_summary))
+        _hist, _ = train_and_evaluate(
+            _pyg_data, ui_hidden.value, ui_epochs.value, ui_lr.value
+        )
+        size_results.append(_hist["val_acc"][-1])  # save final epoch accuracy
 
-    _fig_noise, _ax_noise = plt.subplots(figsize=(7, 4))
-    _ax_noise.plot(_noise_grid, _positive_rates, marker="o")
-    _ax_noise.set_title("Experiment: Noise vs Positive Label Rate")
-    _ax_noise.set_xlabel("noise_std")
-    _ax_noise.set_ylabel("positive_rate")
-    _ax_noise.grid(True, alpha=0.3)
-    _fig_noise.tight_layout()
-    _fig_noise
+    return size_results, size_sweep
+
+
+@app.cell
+def _(plt, size_results, size_sweep):
+    _fig, _ax = plt.subplots(figsize=(7, 4))
+    _ax.plot(size_sweep, size_results, marker="o", color="purple", linewidth=2)
+    _ax.set_title("Data Efficiency: Accuracy vs. Sample Size")
+    _ax.set_xlabel("Total Dataset Size (N)")
+    _ax.set_ylabel("Final Validation Accuracy")
+    _ax.set_ylim(0.4, 1.05)
+    _ax.axhline(y=0.5, color="r", linestyle="--", alpha=0.5, label="Random Guess (50%)")
+    _ax.legend()
+    _ax.grid(True, alpha=0.3)
+    _fig.tight_layout()
+    _fig
     return
 
 
 @app.cell
 def _(mo):
     mo.md("""
-    ## Dataset Size Comparison Demo
-
-    This experiment runs the evaluator at multiple dataset sizes and compares
-    resulting test metrics on a plot.
-
-    Notes:
-    - keep epochs small for quick iteration
-    - this runs actual train/test (it can take time)
+    ---
+    ### 5. Thesis Sub-Question: Performance vs. Capacity (Parameter Sweep)
+    At what representational capacity does the GCN successfully converge?
     """)
     return
 
 
 @app.cell
-def _(mo):
-    size_min = mo.ui.slider(
-        start=128,
-        stop=1024,
-        step=128,
-        value=256,
-        label="min dataset size",
-    )
-    size_max = mo.ui.slider(
-        start=256,
-        stop=2048,
-        step=128,
-        value=768,
-        label="max dataset size",
-    )
-    step = mo.ui.dropdown(options=[128, 256, 512], value=512, label="size step")
-    epochs = mo.ui.dropdown(options=[1, 2, 3, 5], value=1, label="epochs per run")
+def _(base_pyg_data, train_and_evaluate, ui_epochs, ui_lr):
+    width_sweep = [4, 8, 16, 32, 64]
+    param_counts = []
+    capacity_results = []
 
-    mo.vstack([size_min, size_max, step, epochs])
-    return epochs, size_max, size_min, step
+    for w in width_sweep:
+        _hist, _p_count = train_and_evaluate(
+            base_pyg_data, hidden_width=w, epochs=ui_epochs.value, lr=ui_lr.value
+        )
+        param_counts.append(_p_count)
+        capacity_results.append(_hist["val_acc"][-1])
+
+    return capacity_results, param_counts
 
 
 @app.cell
-def _(epochs, evaluate_pair, mo, size_max, size_min, step):
-    _start = int(size_min.value)
-    _stop_val = int(size_max.value)
-    _inc = int(step.value)
+def _(capacity_results, param_counts, plt):
+    _fig, _ax = plt.subplots(figsize=(7, 4))
+    _ax.plot(param_counts, capacity_results, marker="s", color="orange", linewidth=2)
+    _ax.set_title("Expressivity: Accuracy vs. Parameter Count")
+    _ax.set_xlabel("Trainable Parameters")
+    _ax.set_ylabel("Final Validation Accuracy")
+    _ax.set_ylim(0.4, 1.05)
+    _ax.axhline(y=0.5, color="r", linestyle="--", alpha=0.5, label="Random Guess (50%)")
+    _ax.legend()
+    _ax.grid(True, alpha=0.3)
+    _fig.tight_layout()
+    _fig
+    return
 
-    mo.stop(
-        _stop_val <= _start,
-        mo.md("Set `max dataset size` greater than `min dataset size`."),
-    )
 
-    _sizes = list(range(_start, _stop_val + 1, _inc))
-    results = []
-    for _n in _sizes:
-        _r = evaluate_pair(
-            model_name="gnn",
-            archetype="relational",
-            epochs=int(epochs.value),
-            batch_size=32,
-            num_samples=_n,
+@app.cell
+def _(mo):
+    mo.md("""
+    ---
+    ### 6. Thesis Sub-Question: Robustness to Noise
+    How does continuous node feature noise degrade the GCN's ability to classify relational topology?
+    """)
+    return
+
+
+@app.cell
+def _(
+    generate_gcn_dataset,
+    train_and_evaluate,
+    translate_gcn_dataset,
+    ui_epochs,
+    ui_hidden,
+    ui_lr,
+    ui_samples,
+):
+    noise_sweep = [0.0, 0.25, 0.5, 1.0, 2.0]
+    noise_results = []
+
+    for n_val in noise_sweep:
+        generate_gcn_dataset(
+            num_samples=ui_samples.value,
+            save_path="data/_tmp_noise_raw.pt",
+            n=64,
+            noise_std=n_val,
             seed=42,
-            force_regenerate=True,
         )
-        results.append(
-            {
-                "num_samples": _n,
-                "status": _r.status,
-                "test_metric": None
-                if _r.test_metric is None
-                else float(_r.test_metric),
-                "test_loss": None if _r.test_loss is None else float(_r.test_loss),
-            }
+        _pyg_data = translate_gcn_dataset(
+            "data/_tmp_noise_raw.pt", "data/_tmp_noise.pt"
         )
 
-    _table_md = [
-        "| num_samples | status | test_metric | test_loss |",
-        "|---:|:---:|---:|---:|",
-    ]
-    for _row in results:
-        _metric_str = (
-            "-" if _row["test_metric"] is None else f"{_row['test_metric']:.4f}"
+        _hist, _ = train_and_evaluate(
+            _pyg_data, ui_hidden.value, ui_epochs.value, ui_lr.value
         )
-        _loss_str = "-" if _row["test_loss"] is None else f"{_row['test_loss']:.4f}"
-        _table_md.append(
-            f"| {_row['num_samples']} | {_row['status']} | {_metric_str} | {_loss_str} |"
-        )
+        noise_results.append(_hist["val_acc"][-1])
 
-    _table_out = mo.md("## Dataset Size Sweep Results\n" + "\n".join(_table_md))
-    _table_out
-    return (results,)
+    return noise_results, noise_sweep
 
 
 @app.cell
-def _(mo, plt, results):
-    mo.stop(not results, None)
-
-    _size_valid = [
-        r_
-        for r_ in results
-        if r_["status"] == "ok"
-        and r_["test_metric"] is not None
-        and r_["test_loss"] is not None
-    ]
-    mo.stop(not _size_valid, mo.md("No valid results to plot yet."))
-
-    _size_xs_plot = [r_["num_samples"] for r_ in _size_valid]
-    _size_metric = [r_["test_metric"] for r_ in _size_valid]
-    _size_loss = [r_["test_loss"] for r_ in _size_valid]
-
-    _size_summary = ""
-    if plt is None:
-        _size_summary = "\n".join(
-            [
-                f"- n={n_}: metric={m_:.4f}, loss={l_:.4f}"
-                for n_, m_, l_ in zip(_size_xs_plot, _size_metric, _size_loss)
-            ]
-        )
-    mo.stop(plt is None, mo.md("## Size vs Metrics (Text Summary)\n" + _size_summary))
-
-    fig_size, ax1 = plt.subplots(figsize=(8, 4.5))
-    ax2 = ax1.twinx()
-    ax1.plot(
-        _size_xs_plot, _size_metric, marker="o", color="tab:blue", label="test_metric"
-    )
-    ax2.plot(_size_xs_plot, _size_loss, marker="s", color="tab:red", label="test_loss")
-    ax1.set_xlabel("num_samples")
-    ax1.set_ylabel("test_metric", color="tab:blue")
-    ax2.set_ylabel("test_loss", color="tab:red")
-    ax1.set_title("Dataset Size vs Evaluation Metrics")
-    ax1.grid(True, alpha=0.3)
-    fig_size.tight_layout()
-    fig_size
-    return
-
-
-@app.cell
-def _(mo):
-    mo.md("""
-    ## Interactive What-If Controls
-
-    Use these controls for quick hypothesis testing without leaving the notebook.
-    """)
-    return
-
-
-@app.cell
-def _(mo):
-    noise_slider = mo.ui.slider(
-        start=0.0,
-        stop=0.5,
-        step=0.01,
-        value=0.15,
-        label="noise_std",
-    )
-    sample_slider = mo.ui.slider(
-        start=64,
-        stop=1024,
-        step=64,
-        value=256,
-        label="num_samples",
-    )
-    controls = mo.vstack([noise_slider, sample_slider])
-    controls
-    return noise_slider, sample_slider
-
-
-@app.cell
-def _(noise_slider, sample_slider):
-    noise_value = float(noise_slider.value)
-    sample_value = int(sample_slider.value)
-    return noise_value, sample_value
-
-
-@app.cell
-def _(config, generate_gnn_dataset, mo, noise_value, sample_value, torch):
-    _interactive_samples = generate_gnn_dataset(
-        num_samples=sample_value,
-        save_path="data/_tmp_relational_interactive_raw.pt",
-        n=config.data.input_dim,
-        noise_std=noise_value,
-        seed=42,
-    )
-    _interactive_y_vals = torch.tensor(
-        [y for _, y, _ in _interactive_samples], dtype=torch.float32
-    )
-    mo.md(
-        f"""
-        ### Interactive Result
-
-        - noise_std: **{noise_value:.2f}**
-        - num_samples: **{sample_value}**
-        - positive label rate: **{float(_interactive_y_vals.mean()):.4f}**
-        """
-    )
-    return
-
-
-@app.cell
-def _(GNN, config, torch, xs):
-    model = GNN(
-        node_dim=config.data.input_dim,
-        hidden_dims=config.gnn.hidden_dims,
-        dropout=config.gnn.dropout,
-        learning_rate=config.training.learning_rate,
-        weight_decay=config.training.weight_decay,
-    )
-
-    with torch.no_grad():
-        logits = model(xs[:8])
-    return (logits,)
-
-
-@app.cell
-def _(GNN, config, mo, plt, time, torch, xs):
-    candidates = [
-        ("config default", tuple(config.gnn.hidden_dims)),
-        ("wider alt", (128, 64)),
-    ]
-
-    rows = []
-    batch = xs[:64]
-    for name, hidden_dims in candidates:
-        candidate_model = GNN(
-            node_dim=config.data.input_dim,
-            hidden_dims=hidden_dims,
-            dropout=config.gnn.dropout,
-            learning_rate=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-        )
-
-        params_count = sum(
-            p.numel() for p in candidate_model.parameters() if p.requires_grad
-        )
-        with torch.no_grad():
-            _ = candidate_model(batch)
-            t0 = time.perf_counter()
-            for _i in range(50):
-                _ = candidate_model(batch)
-            t1 = time.perf_counter()
-
-        avg_ms = (t1 - t0) * 1000.0 / 50.0
-        rows.append(
-            {
-                "name": name,
-                "hidden_dims": hidden_dims,
-                "params": int(params_count),
-                "avg_forward_ms": float(avg_ms),
-            }
-        )
-
-    _ablation_summary = ""
-    if plt is None:
-        _ablation_summary = "\n".join(
-            [
-                f"- {r_['name']}: hidden_dims={r_['hidden_dims']}, params={r_['params']}, avg_forward_ms={r_['avg_forward_ms']:.4f}"
-                for r_ in rows
-            ]
-        )
-    mo.stop(
-        plt is None,
-        mo.md("## Side-by-Side Config Comparison (Text Summary)\n" + _ablation_summary),
-    )
-
-    names = [r_["name"] for r_ in rows]
-    params_arr = [r_["params"] for r_ in rows]
-    latencies = [r_["avg_forward_ms"] for r_ in rows]
-
-    fig_cmp, axes_cmp = plt.subplots(1, 2, figsize=(11, 4))
-    axes_cmp[0].bar(names, params_arr)
-    axes_cmp[0].set_title("Ablation: Parameter Count")
-    axes_cmp[0].set_ylabel("trainable params")
-    axes_cmp[1].bar(names, latencies)
-    axes_cmp[1].set_title("Ablation: Avg Forward Latency")
-    axes_cmp[1].set_ylabel("milliseconds (batch=64)")
-    fig_cmp.tight_layout()
-    fig_cmp
-    return
-
-
-@app.cell
-def _(mo):
-    threshold_slider = mo.ui.slider(
-        start=0.05,
-        stop=0.95,
-        step=0.05,
-        value=0.5,
-        label="classification threshold",
-    )
-
-    threshold_slider
-    return (threshold_slider,)
-
-
-@app.cell
-def _(threshold_slider):
-    threshold_value = float(threshold_slider.value)
-    return (threshold_value,)
-
-
-@app.cell
-def _(mo, threshold_value, torch, xs, ys):
-    probs = torch.sigmoid(xs.mean(dim=1, keepdim=True))
-    preds = (probs >= threshold_value).float().view(-1)
-    threshold_acc = float((preds == ys).float().mean())
-    pred_rate = float(preds.mean())
-
-    mo.md(
-        f"""
-        ### Threshold Sensitivity Diagnostic (Proxy)
-
-        - threshold: **{threshold_value:.2f}**
-        - predicted positive rate: **{pred_rate:.4f}**
-        - proxy accuracy: **{threshold_acc:.4f}**
-
-        This gives a fast diagnostic for threshold effects in exploratory analysis.
-        """
-    )
-    return
-
-
-@app.cell
-def _(logits, mo):
-    mo.md(f"""
-    ## Forward Pass Smoke Test
-
-    - output shape for 8 samples: **{tuple(logits.shape)}**
-    - first logits: **{[round(float(v), 4) for v in logits.flatten()[:5]]}**
-
-    If the output shape is `(8, 1)`, tensor dimensions are wired correctly.
-    """)
-    return
-
-
-@app.cell
-def _(mo):
-    mo.md("""
-    ## Next Steps
-
-    - Use this notebook for rapid checks while editing generators/translators/models.
-    - Use plotting and small parameter sweeps for exploratory analysis before full runs.
-    - Use interactive controls for what-if analysis and fast diagnostics.
-    - Use side-by-side config comparison as an ablation stage before training jobs.
-    - Run full evaluation from CLI once notebook checks pass:
-
-    ```bash
-    uv run python -m evaluation.archetype_eval --model gnn --archetype gnn
-    ```
-    """)
+def _(noise_results, noise_sweep, plt):
+    _fig, _ax = plt.subplots(figsize=(7, 4))
+    _ax.plot(noise_sweep, noise_results, marker="D", color="teal", linewidth=2)
+    _ax.set_title("Robustness: Accuracy vs. Node Feature Noise")
+    _ax.set_xlabel("Noise Standard Deviation")
+    _ax.set_ylabel("Final Validation Accuracy")
+    _ax.set_ylim(0.4, 1.05)
+    _ax.axhline(y=0.5, color="r", linestyle="--", alpha=0.5, label="Random Guess (50%)")
+    _ax.legend()
+    _ax.grid(True, alpha=0.3)
+    _fig.tight_layout()
+    _fig
     return
 
 

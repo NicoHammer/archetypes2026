@@ -6,13 +6,13 @@ from torch_geometric.nn import GCNConv, global_mean_pool
 from models.base import ArchetypeModel
 
 
-class GNN(ArchetypeModel):
-    """Skeleton GNN baseline using PyTorch Geometric."""
+class GCN(ArchetypeModel):
+    """Dynamic GCN baseline supporting continuous edge weights."""
 
     def __init__(
         self,
         node_dim: int,
-        hidden_dims: list[int],
+        hidden_dims: list[int] | tuple[int, ...],
         learning_rate: float,
         weight_decay: float,
         dropout: float = 0.1,
@@ -23,33 +23,50 @@ class GNN(ArchetypeModel):
         )
         self.save_hyperparameters()
 
-        # TODO: Define GNN layers (e.g., GCNConv, GATConv, SAGEConv)
-        # placeholder: a simple 2-layer GCN
-        self.conv1 = GCNConv(node_dim, hidden_dims[0])
-        self.conv2 = GCNConv(
-            hidden_dims[0], hidden_dims[1] if len(hidden_dims) > 1 else hidden_dims[0]
-        )
+        # dynamic layer construction based on hidden_dims tuple from config
+        self.layers = nn.ModuleList()
+
+        if len(hidden_dims) == 0:
+            raise ValueError("hidden_dims must contain at least one dimension.")
+
+        # input Layer
+        self.layers.append(GCNConv(node_dim, hidden_dims[0]))
+
+        # hidden Layers
+        for i in range(1, len(hidden_dims)):
+            self.layers.append(GCNConv(hidden_dims[i - 1], hidden_dims[i]))
 
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(hidden_dims[-1], 1)
 
     def forward(
-        self, x: torch.Tensor, edge_index: torch.Tensor, batch: torch.Tensor
+        self,
+        x: torch.Tensor,
+        edge_index: torch.Tensor,
+        edge_weight: torch.Tensor,
+        batch: torch.Tensor,
     ) -> torch.Tensor:
-        # TODO: Implement the forward pass (message passing + pooling)
-        x = self.conv1(x, edge_index).relu()
-        x = self.dropout(x)
-        x = self.conv2(x, edge_index).relu()
+
+        # message passing with continuous edge weights
+        for layer in self.layers:
+            x = layer(x, edge_index, edge_weight=edge_weight)
+            x = F.relu(x)
+            x = self.dropout(x)
 
         # pool node features into a single graph representation
         x = global_mean_pool(x, batch)
         return self.classifier(x)
 
     def _shared_step(self, batch, stage: str) -> torch.Tensor:
-        x, edge_index, batch_idx, y = batch.x, batch.edge_index, batch.batch, batch.y
-        y = y.float().view(-1, 1)
+        x = batch.x
+        edge_index = batch.edge_index
+        batch_idx = batch.batch
+        y = batch.y.float().view(-1, 1)
 
-        logits = self(x, edge_index, batch_idx)
+        # safely extract edge_weight
+        edge_weight = getattr(batch, "edge_weight", None)
+
+        logits = self(x, edge_index, edge_weight, batch_idx)
 
         if self.task_type == "classification":
             loss = F.binary_cross_entropy_with_logits(logits, y)

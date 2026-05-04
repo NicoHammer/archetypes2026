@@ -1,16 +1,17 @@
 import marimo
 
-__generated_with = "0.23.2"
+__generated_with = "0.23.3"
 app = marimo.App()
 
 
 @app.cell
 def _():
-    import marimo as mo
     import sys
     import time
-    import torch
     from pathlib import Path
+
+    import marimo as mo
+    import torch
 
     repo_root = Path(__file__).resolve().parents[1]
     repo_root_str = str(repo_root)
@@ -20,8 +21,8 @@ def _():
     from config import config
     from data_generation.mlp_example_gen import generate_mlp_example_dataset
     from evaluation.archetype_eval import evaluate_pair
-    from translation.to_mlp_example import translate_mlp_example_dataset
     from models.mlp import MLP
+    from translation.to_mlp_example import translate_mlp_example_dataset
 
     return (
         MLP,
@@ -131,11 +132,11 @@ def _(mo, stats):
     mo.md(f"""
     ## Dataset Sanity Checks
 
-    - samples: **{stats['num_samples']}**
-    - dimension: **{stats['input_dim']}**
-    - value range: **[{stats['x_min']:.4f}, {stats['x_max']:.4f}]**
-    - mean/std: **{stats['x_mean']:.4f} / {stats['x_std']:.4f}**
-    - positive label rate: **{stats['positive_rate']:.4f}**
+    - samples: **{stats["num_samples"]}**
+    - dimension: **{stats["input_dim"]}**
+    - value range: **[{stats["x_min"]:.4f}, {stats["x_max"]:.4f}]**
+    - mean/std: **{stats["x_mean"]:.4f} / {stats["x_std"]:.4f}**
+    - positive label rate: **{stats["positive_rate"]:.4f}**
     """)
     return
 
@@ -164,7 +165,9 @@ def _():
 def _(mo, plt, torch, xs, ys):
     mo.stop(
         plt is None,
-        mo.md("Install matplotlib to enable plots: `uv add matplotlib` then rerun this notebook.")
+        mo.md(
+            "Install matplotlib to enable plots: `uv add matplotlib` then rerun this notebook."
+        ),
     )
 
     _fig, _axes = plt.subplots(1, 2, figsize=(11, 4))
@@ -195,7 +198,9 @@ def _(config, generate_mlp_example_dataset, mo, plt, torch):
             noise_std=_noise,
             seed=42,
         )
-        _noise_y_vals = torch.tensor([y for _, y, _ in _noise_samples], dtype=torch.float32)
+        _noise_y_vals = torch.tensor(
+            [y for _, y, _ in _noise_samples], dtype=torch.float32
+        )
         _positive_rates.append(float(_noise_y_vals.mean()))
 
     _noise_summary = ""
@@ -266,7 +271,7 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
 
     mo.stop(
         _stop_val <= _start,
-        mo.md("Set `max dataset size` greater than `min dataset size`.")
+        mo.md("Set `max dataset size` greater than `min dataset size`."),
     )
 
     _sizes = list(range(_start, _stop_val + 1, _inc))
@@ -401,7 +406,9 @@ def _(
         noise_std=noise_value,
         seed=42,
     )
-    _interactive_y_vals = torch.tensor([y for _, y, _ in _interactive_samples], dtype=torch.float32)
+    _interactive_y_vals = torch.tensor(
+        [y for _, y, _ in _interactive_samples], dtype=torch.float32
+    )
     mo.md(
         f"""
         ### Interactive Result
@@ -447,7 +454,9 @@ def _(MLP, config, mo, plt, time, torch, xs):
             weight_decay=config.training.weight_decay,
         )
 
-        params_count = sum(p.numel() for p in candidate_model.parameters() if p.requires_grad)
+        params_count = sum(
+            p.numel() for p in candidate_model.parameters() if p.requires_grad
+        )
         with torch.no_grad():
             _ = candidate_model(batch)
             t0 = time.perf_counter()
@@ -473,7 +482,10 @@ def _(MLP, config, mo, plt, time, torch, xs):
                 for r_ in rows
             ]
         )
-    mo.stop(plt is None, mo.md("## Side-by-Side Config Comparison (Text Summary)\n" + _ablation_summary))
+    mo.stop(
+        plt is None,
+        mo.md("## Side-by-Side Config Comparison (Text Summary)\n" + _ablation_summary),
+    )
 
     names = [r_["name"] for r_ in rows]
     params_arr = [r_["params"] for r_ in rows]

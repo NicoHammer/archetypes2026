@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.23.2"
+__generated_with = "0.23.3"
 app = marimo.App()
 
 
@@ -77,19 +77,29 @@ def _(config, generate_cnn_dataset, raw_path):
 def _(mo):
     mo.md(f"""
     ## Visualize samples
+
+    Class 0 consists of a horizontal bar of 4 tiles.
+    Class 1 consists of a vertical bar.
+    The bar can be in any position within the 8x8 grid.
+
+    This tests whether a model is translational equivariant, as the bar is randomly located somewhere in the 8x8 grid. Additionally, it tests whether a model can recognize a spatial pattern (horizont/vertical bar). CNNs should be able to do this effectively.
     """)
     return
 
 
 @app.cell
-def _(dataset):
+def _(dataset, mo):
     import torchshow as ts
     first_0 = next((row for row in dataset if row[1] == 0), None)
     first_1 = next((row for row in dataset if row[1] == 1), None)
     tensors_to_plot = [first_0[0].view(1,8,8), first_1[0].view(1,8,8)]
 
     # 2. Plot them side-by-side (1 row, 2 columns)
-    ts.show(tensors_to_plot, ncols=2)
+    ts.save(tensors_to_plot, path="output.png", ncols=2)
+
+    # 2. Display the saved file in marimo
+    # This will be visible in the App View
+    mo.image(src="output.png")
     return
 
 

@@ -56,7 +56,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         x_norm = (x - x.min()) / (x.max() - x.min())
 
         # Convert back to (64,), so other models can use it as well (global standard)
-        return x.flatten(), y, Label.DEFAULT
+        return x.flatten(), y, Label.SPATIAL
 
 
 def generate_cnn_dataset(

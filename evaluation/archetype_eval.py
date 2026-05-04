@@ -11,9 +11,11 @@ from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset, random_split
 
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
+from data_generation.transformer_gen import generate_transformer_dataset
 from models.mlp import MLP
 from models.transformer import Transformer
 from translation.to_mlp_example import translate_mlp_example_dataset
+from translation.to_transformer import translate_transformer_dataset
 from config import config
 
 import warnings
@@ -32,7 +34,12 @@ ARCHETYPE_CHOICES = [
     "mathematical",
     "all",
 ]
-SUPPORTED_MODEL_ARCHETYPE = {("mlp", "mlp_example"), ("transformer", "mlp_example")}
+SUPPORTED_MODEL_ARCHETYPE = {
+    ("mlp", "mlp_example"),
+    ("transformer", "mlp_example"),
+    ("mlp", "transformer"),
+    ("transformer", "transformer"),
+}
 
 
 class TupleDataset(Dataset):
@@ -245,6 +252,22 @@ def _ensure_translated_dataset(
 
         if force_regenerate or not translated_path.exists():
             translate_mlp_example_dataset(
+                source_path=raw_path, target_path=translated_path
+            )
+
+        return translated_path
+
+    if archetype == "transformer":
+        raw_path = data_dir / "transformer_raw.pt"
+        translated_path = data_dir / "transformer.pt"
+
+        if force_regenerate or not raw_path.exists():
+            generate_transformer_dataset(
+                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+            )
+
+        if force_regenerate or not translated_path.exists():
+            translate_transformer_dataset(
                 source_path=raw_path, target_path=translated_path
             )
 

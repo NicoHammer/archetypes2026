@@ -43,7 +43,7 @@ class MLPConfig:
 @dataclass
 class TransformerConfig:
     """Tunable hyperparameters specifically for the Transformer."""
-    n_tokens: int = 8        # input_dim must be divisible by n_tokens
+    n_tokens: int = 8      # input_dim must be divisible by n_tokens
     d_model: int = 32
     n_heads: int = 4
     n_layers: int = 2

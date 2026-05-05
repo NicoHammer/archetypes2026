@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.23.2"
+__generated_with = "0.23.3"
 app = marimo.App()
 
 
@@ -39,8 +39,7 @@ def _():
 
 @app.cell
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     # GNN Development Notebook
 
     This notebook is a fast iteration surface for:
@@ -52,8 +51,7 @@ def _(mo):
     - running a model forward-pass smoke test
 
     Use it before full evaluator runs to catch data/shape/config regressions quickly.
-    """
-    )
+    """)
     return
 
 
@@ -102,15 +100,13 @@ def _(
 
 @app.cell
 def _(mo, num_samples, raw_path, translated):
-    mo.md(
-        f"""
+    mo.md(f"""
     ## Data Generation Complete
 
     - generated raw samples: **{num_samples}**
     - translated samples: **{len(translated)}**
     - raw path: `{raw_path}`
-    """
-    )
+    """)
     return
 
 
@@ -133,8 +129,7 @@ def _(torch, translated):
 
 @app.cell
 def _(mo, stats):
-    mo.md(
-        f"""
+    mo.md(f"""
     ## Dataset Sanity Checks
 
     - samples: **{stats["num_samples"]}**
@@ -142,21 +137,18 @@ def _(mo, stats):
     - value range: **[{stats["x_min"]:.4f}, {stats["x_max"]:.4f}]**
     - mean/std: **{stats["x_mean"]:.4f} / {stats["x_std"]:.4f}**
     - positive label rate: **{stats["positive_rate"]:.4f}**
-    """
-    )
+    """)
     return
 
 
 @app.cell
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Plotting and Experiment Support
 
     This notebook supports matplotlib-based visualizations.
     If matplotlib is not installed, plotting cells will show a helpful message.
-    """
-    )
+    """)
     return
 
 
@@ -235,8 +227,7 @@ def _(config, generate_gnn_dataset, mo, plt, torch):
 
 @app.cell
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Dataset Size Comparison Demo
 
     This experiment runs the evaluator at multiple dataset sizes and compares
@@ -245,8 +236,7 @@ def _(mo):
     Notes:
     - keep epochs small for quick iteration
     - this runs actual train/test (it can take time)
-    """
-    )
+    """)
     return
 
 
@@ -289,7 +279,7 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
     for _n in _sizes:
         _r = evaluate_pair(
             model_name="gnn",
-            archetype="gnn",
+            archetype="relational",
             epochs=int(epochs.value),
             batch_size=32,
             num_samples=_n,
@@ -300,20 +290,24 @@ def _(epochs, evaluate_pair, mo, size_max, size_min, step):
             {
                 "num_samples": _n,
                 "status": _r.status,
-                "test_acc": None if _r.test_acc is None else float(_r.test_acc),
+                "test_metric": None
+                if _r.test_metric is None
+                else float(_r.test_metric),
                 "test_loss": None if _r.test_loss is None else float(_r.test_loss),
             }
         )
 
     _table_md = [
-        "| num_samples | status | test_acc | test_loss |",
+        "| num_samples | status | test_metric | test_loss |",
         "|---:|:---:|---:|---:|",
     ]
     for _row in results:
-        _acc_str = "-" if _row["test_acc"] is None else f"{_row['test_acc']:.4f}"
+        _metric_str = (
+            "-" if _row["test_metric"] is None else f"{_row['test_metric']:.4f}"
+        )
         _loss_str = "-" if _row["test_loss"] is None else f"{_row['test_loss']:.4f}"
         _table_md.append(
-            f"| {_row['num_samples']} | {_row['status']} | {_acc_str} | {_loss_str} |"
+            f"| {_row['num_samples']} | {_row['status']} | {_metric_str} | {_loss_str} |"
         )
 
     _table_out = mo.md("## Dataset Size Sweep Results\n" + "\n".join(_table_md))
@@ -329,31 +323,33 @@ def _(mo, plt, results):
         r_
         for r_ in results
         if r_["status"] == "ok"
-        and r_["test_acc"] is not None
+        and r_["test_metric"] is not None
         and r_["test_loss"] is not None
     ]
     mo.stop(not _size_valid, mo.md("No valid results to plot yet."))
 
     _size_xs_plot = [r_["num_samples"] for r_ in _size_valid]
-    _size_acc = [r_["test_acc"] for r_ in _size_valid]
+    _size_metric = [r_["test_metric"] for r_ in _size_valid]
     _size_loss = [r_["test_loss"] for r_ in _size_valid]
 
     _size_summary = ""
     if plt is None:
         _size_summary = "\n".join(
             [
-                f"- n={n_}: acc={a_:.4f}, loss={l_:.4f}"
-                for n_, a_, l_ in zip(_size_xs_plot, _size_acc, _size_loss)
+                f"- n={n_}: metric={m_:.4f}, loss={l_:.4f}"
+                for n_, m_, l_ in zip(_size_xs_plot, _size_metric, _size_loss)
             ]
         )
     mo.stop(plt is None, mo.md("## Size vs Metrics (Text Summary)\n" + _size_summary))
 
     fig_size, ax1 = plt.subplots(figsize=(8, 4.5))
     ax2 = ax1.twinx()
-    ax1.plot(_size_xs_plot, _size_acc, marker="o", color="tab:blue", label="test_acc")
+    ax1.plot(
+        _size_xs_plot, _size_metric, marker="o", color="tab:blue", label="test_metric"
+    )
     ax2.plot(_size_xs_plot, _size_loss, marker="s", color="tab:red", label="test_loss")
     ax1.set_xlabel("num_samples")
-    ax1.set_ylabel("test_acc", color="tab:blue")
+    ax1.set_ylabel("test_metric", color="tab:blue")
     ax2.set_ylabel("test_loss", color="tab:red")
     ax1.set_title("Dataset Size vs Evaluation Metrics")
     ax1.grid(True, alpha=0.3)
@@ -364,13 +360,11 @@ def _(mo, plt, results):
 
 @app.cell
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Interactive What-If Controls
 
     Use these controls for quick hypothesis testing without leaving the notebook.
-    """
-    )
+    """)
     return
 
 
@@ -403,14 +397,7 @@ def _(noise_slider, sample_slider):
 
 
 @app.cell
-def _(
-    config,
-    generate_gnn_dataset,
-    mo,
-    noise_value,
-    sample_value,
-    torch,
-):
+def _(config, generate_gnn_dataset, mo, noise_value, sample_value, torch):
     _interactive_samples = generate_gnn_dataset(
         num_samples=sample_value,
         save_path="data/_tmp_relational_interactive_raw.pt",
@@ -558,23 +545,20 @@ def _(mo, threshold_value, torch, xs, ys):
 
 @app.cell
 def _(logits, mo):
-    mo.md(
-        f"""
+    mo.md(f"""
     ## Forward Pass Smoke Test
 
     - output shape for 8 samples: **{tuple(logits.shape)}**
     - first logits: **{[round(float(v), 4) for v in logits.flatten()[:5]]}**
 
     If the output shape is `(8, 1)`, tensor dimensions are wired correctly.
-    """
-    )
+    """)
     return
 
 
 @app.cell
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Next Steps
 
     - Use this notebook for rapid checks while editing generators/translators/models.
@@ -586,8 +570,7 @@ def _(mo):
     ```bash
     uv run python -m evaluation.archetype_eval --model gnn --archetype gnn
     ```
-    """
-    )
+    """)
     return
 
 

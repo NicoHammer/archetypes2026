@@ -14,8 +14,11 @@ class MLP(ArchetypeModel):
         learning_rate: float,
         weight_decay: float,
         dropout: float = 0.1,
+        task_type: str = "classification",
     ) -> None:
-        super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
+        super().__init__(
+            learning_rate=learning_rate, weight_decay=weight_decay, task_type=task_type
+        )
         self.save_hyperparameters()
 
         layers: list[nn.Module] = []

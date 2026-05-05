@@ -18,14 +18,17 @@ from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gnn_gen import generate_gnn_dataset
 from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
+from data_generation.transformer_gen import generate_transformer_dataset
 from models.cnn import CNN
 from models.gnn import GNN
 from models.kan import KAN
 from models.mlp import MLP
+from models.transformer import Transformer
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gnn import translate_gnn_dataset
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
+from translation.to_transformer import translate_transformer_dataset
 
 warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
@@ -50,6 +53,9 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("gnn", "relational"),
     ("kan", "mathematical"),
     ("mlp", "mathematical"),
+    ("mlp", "transformer"),
+    ("transformer", "mlp_example"),
+    ("transformer", "transformer"),
 }
 
 
@@ -251,6 +257,24 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
             task_type=task_type,
         )
 
+    if model_name == "transformer":
+        if config.transformer.n_layers > config.budget.max_layers:
+            raise ValueError(
+                f"Transformer configured with {config.transformer.n_layers} layers, "
+                f"which exceeds the global budget of {config.budget.max_layers}!"
+            )
+        return Transformer(
+            input_dim=config.data.input_dim,
+            n_tokens=config.transformer.n_tokens,
+            d_model=config.transformer.d_model,
+            n_heads=config.transformer.n_heads,
+            n_layers=config.transformer.n_layers,
+            dim_feedforward=config.transformer.dim_feedforward,
+            dropout=config.transformer.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
+
     if model_name == "cnn":
         return CNN(
             in_channels=1,
@@ -330,6 +354,12 @@ def _ensure_translated_dataset(
             y_dim=config.kan.y_dim,
             result_dim=config.kan.result_dim,
         )
+    elif archetype == "transformer":
+        raw_path = data_dir / "transformer_raw.pt"
+        if force_regenerate or not raw_path.exists():
+            generate_transformer_dataset(
+                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+            )
     else:
         raise NotImplementedError(
             f"Generation for archetype '{archetype}' is not implemented yet."
@@ -349,7 +379,10 @@ def _ensure_translated_dataset(
             translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "kan":
             translate_kan_dataset(source_path=raw_path, target_path=translated_path)
-
+        elif model_name == "transformer":
+            translate_transformer_dataset(
+                source_path=raw_path, target_path=translated_path
+            )
         else:
             raise NotImplementedError(
                 f"Translation to model '{model_name}' is not implemented yet."

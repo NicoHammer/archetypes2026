@@ -1,0 +1,100 @@
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+from config import config
+from data_generation.label import Label
+
+
+class TransformerDataset(Dataset):
+    """
+    Key-value lookup task designed to require global pairwise attention.
+
+    Each sample is a flat input_dim-dim vector built from M = input_dim // 3 record
+    slots, each slot being a 3-dim tuple [type_flag, key_id, payload]:
+
+        type_flag : 0.0 = empty  |  0.5 = query  |  1.0 = kv-pair
+        key_id    : one of K evenly-spaced values in (0, 1)
+        payload   : 0.1 (negative class) or 0.9 (positive class)
+
+    K kv-pair records, 1 query record, and M-K-1 empty records are placed at
+    randomly shuffled slot positions. The label is the payload of the kv-pair
+    whose key_id matches the query's key_id.
+
+    Gaussian noise (noise_std) is added to all dims after construction and the
+    result is clipped to [0, 1].
+    """
+
+    def __init__(
+        self,
+        size: int = 1024,
+        n: int | None = None,
+        K: int = 4,
+        noise_std: float = 0.05,
+        seed: int = 42,
+    ) -> None:
+        self.size = size
+        self.n = n if n is not None else config.data.input_dim
+        self.K = K
+        self.noise_std = noise_std
+        self.seed = seed
+
+        assert self.n >= 3 * (K + 1), "input_dim too small for K kv-pairs + 1 query"
+        # Key IDs evenly spaced in (0, 1): e.g. [0.2, 0.4, 0.6, 0.8] for K=4
+        self.key_ids = [(i + 1) / (K + 1) for i in range(K)]
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
+        rng = np.random.default_rng(self.seed + idx)
+
+        # Sample a payload (0.1 or 0.9) for each key
+        payloads = rng.choice([0.1, 0.9], size=self.K)
+
+        # Choose which key becomes the query
+        query_idx = int(rng.integers(0, self.K))
+        query_key = self.key_ids[query_idx]
+        label = 1 if payloads[query_idx] > 0.5 else 0
+
+        # Build records
+        M = self.n // 3
+        records: list[list[float]] = []
+
+        records.append([0.5, query_key, 0.5])                              # query
+        for i in range(self.K):
+            records.append([1.0, self.key_ids[i], float(payloads[i])])     # kv-pairs
+        for _ in range(M - self.K - 1):
+            records.append([0.0, 0.0, 0.0])                                # empty
+
+        arr = np.array(records, dtype=np.float32)   # (M, 3)
+        rng.shuffle(arr)
+        x = arr.flatten()                           # (3*M,)
+
+        # Pad any leftover dims (input_dim % 3 != 0) with zeros
+        leftover = self.n - len(x)
+        if leftover > 0:
+            x = np.concatenate([x, np.zeros(leftover, dtype=np.float32)])
+
+        x += rng.normal(0.0, self.noise_std, size=x.shape).astype(np.float32)
+        x = np.clip(x, 0.0, 1.0)
+
+        return torch.tensor(x, dtype=torch.float32), label, Label.TRANSFORMER
+
+
+def generate_transformer_dataset(
+    num_samples: int,
+    save_path: str | Path,
+    n: int | None = None,
+    K: int = 4,
+    noise_std: float = 0.05,
+    seed: int = 42,
+) -> list[tuple[torch.Tensor, int, Label]]:
+    dataset = TransformerDataset(size=num_samples, n=n, K=K, noise_std=noise_std, seed=seed)
+    samples = [dataset[i] for i in range(num_samples)]
+    save_path = Path(save_path)
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(samples, save_path)
+    return samples

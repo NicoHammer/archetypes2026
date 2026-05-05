@@ -2,6 +2,7 @@ import lightning.pytorch as pl
 import torch
 import torch.nn.functional as F
 from torchmetrics.classification import BinaryAccuracy
+from torchmetrics.regression import MeanSquaredError
 
 
 class ArchetypeModel(pl.LightningModule):
@@ -10,13 +11,25 @@ class ArchetypeModel(pl.LightningModule):
     Handles metrics, shared training steps, loss calculations, and optimizers.
     """
 
-    def __init__(self, learning_rate: float = 1e-3, weight_decay: float = 1e-5) -> None:
+    def __init__(
+        self,
+        learning_rate: float = 1e-3,
+        weight_decay: float = 1e-5,
+        task_type: str = "classification",
+    ) -> None:
         super().__init__()
         self.save_hyperparameters()
+        self.task_type = task_type
 
-        self.train_acc = BinaryAccuracy()
-        self.val_acc = BinaryAccuracy()
-        self.test_acc = BinaryAccuracy()
+        # dynamically set metrics based on task type
+        if self.task_type == "classification":
+            self.train_metric = BinaryAccuracy()
+            self.val_metric = BinaryAccuracy()
+            self.test_metric = BinaryAccuracy()
+        else:
+            self.train_metric = MeanSquaredError()
+            self.val_metric = MeanSquaredError()
+            self.test_metric = MeanSquaredError()
 
     def _shared_step(
         self, batch: tuple[torch.Tensor, torch.Tensor], stage: str
@@ -27,12 +40,16 @@ class ArchetypeModel(pl.LightningModule):
         # calls the forward() method defined in the child classes
         logits = self(x)
 
-        # globally standardized loss function
-        loss = F.binary_cross_entropy_with_logits(logits, y)
-        preds = torch.sigmoid(logits)
+        # dynamically calculate loss and predictions
+        if self.task_type == "classification":
+            loss = F.binary_cross_entropy_with_logits(logits, y)
+            preds = torch.sigmoid(logits)
+        else:
+            loss = F.mse_loss(logits, y)
+            preds = logits  # no activation needed for regression
 
-        acc_metric = getattr(self, f"{stage}_acc")
-        acc_metric(preds, y)
+        metric_fn = getattr(self, f"{stage}_metric")
+        metric_val = metric_fn(preds, y)
 
         self.log(
             f"{stage}_loss",
@@ -42,14 +59,16 @@ class ArchetypeModel(pl.LightningModule):
             prog_bar=stage != "train",
             batch_size=y.size(0),
         )
+        # log generic "metric" instead of "acc"
         self.log(
-            f"{stage}_acc",
-            acc_metric,
+            f"{stage}_metric",
+            metric_val,
             on_step=False,
             on_epoch=True,
             prog_bar=True,
             batch_size=y.size(0),
         )
+
         return loss
 
     def training_step(

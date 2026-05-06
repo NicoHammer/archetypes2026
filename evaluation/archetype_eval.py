@@ -8,24 +8,24 @@ from pathlib import Path
 import lightning.pytorch as pl
 import pandas as pd
 import torch
+from data_generation.gcn_gen import generate_gcn_dataset
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
+from models.gcn import GCN
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
+from translation.to_gcn import translate_gcn_dataset
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
-from data_generation.gnn_gen import generate_gnn_dataset
 from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from data_generation.transformer_gen import generate_transformer_dataset
 from models.cnn import CNN
-from models.gnn import GNN
 from models.kan import KAN
 from models.mlp import MLP
 from models.transformer import Transformer
 from translation.to_cnn import translate_cnn_dataset
-from translation.to_gnn import translate_gnn_dataset
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
 from translation.to_transformer import translate_transformer_dataset
@@ -34,7 +34,7 @@ warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
 torch.set_float32_matmul_precision("medium")
 
-MODEL_CHOICES = ["mlp", "cnn", "gnn", "kan", "rnn", "transformer", "all"]
+MODEL_CHOICES = ["mlp", "cnn", "gcn", "kan", "rnn", "transformer", "all"]
 
 ARCHETYPE_CHOICES = [
     "mlp_example",
@@ -50,7 +50,7 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("cnn", "spatial"),
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
-    ("gnn", "relational"),
+    ("gcn", "relational"),
     ("kan", "mathematical"),
     ("mlp", "mathematical"),
     ("mlp", "transformer"),
@@ -104,7 +104,7 @@ class ArchetypeDataModule(pl.LightningDataModule):
 
         samples = torch.load(self.translated_dataset_path, weights_only=False)
 
-        if self.model_name == "gnn":
+        if self.model_name == "gcn":
             dataset = (
                 samples  # PyG translated datasets are already lists of Data objects
             )
@@ -156,7 +156,7 @@ class ArchetypeDataModule(pl.LightningDataModule):
             )
 
         DataLoaderClass = DataLoader
-        if self.model_name == "gnn":
+        if self.model_name == "gcn":
             DataLoaderClass = PyGDataLoader
 
         return DataLoaderClass(
@@ -174,7 +174,7 @@ class ArchetypeDataModule(pl.LightningDataModule):
             )
 
         DataLoaderClass = DataLoader
-        if self.model_name == "gnn":
+        if self.model_name == "gcn":
             DataLoaderClass = PyGDataLoader
 
         return DataLoaderClass(
@@ -192,7 +192,7 @@ class ArchetypeDataModule(pl.LightningDataModule):
             )
 
         DataLoaderClass = DataLoader
-        if self.model_name == "gnn":
+        if self.model_name == "gcn":
             DataLoaderClass = PyGDataLoader
 
         return DataLoaderClass(
@@ -284,19 +284,19 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
             task_type=task_type,
         )
 
-    if model_name == "gnn":
-        num_hidden_layers = len(config.gnn.hidden_dims)
+    if model_name == "gcn":
+        num_hidden_layers = len(config.gcn.hidden_dims)
 
         if num_hidden_layers > config.budget.max_layers:
             raise ValueError(
-                f"GNN configured with {num_hidden_layers} hidden layers, "
+                f"GCN configured with {num_hidden_layers} hidden layers, "
                 f"which exceeds the global budget of {config.budget.max_layers}!"
             )
 
-        return GNN(
+        return GCN(
             node_dim=config.data.input_dim,
-            hidden_dims=config.gnn.hidden_dims,
-            dropout=config.gnn.dropout,
+            hidden_dims=config.gcn.hidden_dims,
+            dropout=config.gcn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
@@ -335,7 +335,7 @@ def _ensure_translated_dataset(
     elif archetype == "relational":
         raw_path = data_dir / "relational_raw.pt"
         if force_regenerate or not raw_path.exists():
-            generate_gnn_dataset(
+            generate_gcn_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
     elif archetype == "spatial":
@@ -373,8 +373,8 @@ def _ensure_translated_dataset(
             translate_mlp_example_dataset(
                 source_path=raw_path, target_path=translated_path
             )
-        elif model_name == "gnn":
-            translate_gnn_dataset(source_path=raw_path, target_path=translated_path)
+        elif model_name == "gcn":
+            translate_gcn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "cnn":
             translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "kan":

@@ -49,8 +49,8 @@ def _(Path, config, mo):
         - input_dim: **{config.data.input_dim}**
         - batch_size: **{config.data.batch_size}**
         - max_epochs: **{config.training.max_epochs}**
-        - gnn.hidden_dims: **{config.gnn.hidden_dims}**
-        - gnn.dropout: **{config.gnn.dropout}**
+        - gcn.hidden_dims: **{config.gcn.hidden_dims}**
+        - gcn.dropout: **{config.gcn.dropout}**
 
         Dataset files:
         - raw: `{raw_path}`

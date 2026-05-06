@@ -39,7 +39,9 @@ class GCNDataset(Dataset):
         matrix = torch.zeros((self.N, self.N))
 
         # embed node features on the diagonal with requested noise
-        node_features = torch.randn(self.N, generator=generator) * self.noise_std
+        
+        # use constant 1s to allow gradients to flow based purely on topology
+        node_features = torch.ones(self.N) + torch.randn(self.N, generator=generator) * self.noise_std
         matrix += torch.diag(node_features)
 
         # enforce perfect 50/50 class balance deterministically

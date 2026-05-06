@@ -1,7 +1,7 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch_geometric.nn import GCNConv, global_mean_pool
+from torch_geometric.nn import GCNConv, global_add_pool
 
 from models.base import ArchetypeModel
 
@@ -25,16 +25,19 @@ class GCN(ArchetypeModel):
 
         # dynamic layer construction based on hidden_dims tuple from config
         self.layers = nn.ModuleList()
+        self.norms = nn.ModuleList()
 
         if len(hidden_dims) == 0:
             raise ValueError("hidden_dims must contain at least one dimension.")
 
         # input Layer
         self.layers.append(GCNConv(node_dim, hidden_dims[0]))
+        self.norms.append(nn.LayerNorm(hidden_dims[0]))
 
         # hidden Layers
         for i in range(1, len(hidden_dims)):
             self.layers.append(GCNConv(hidden_dims[i - 1], hidden_dims[i]))
+            self.norms.append(nn.LayerNorm(hidden_dims[i]))
 
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(hidden_dims[-1], 1)
@@ -48,13 +51,14 @@ class GCN(ArchetypeModel):
     ) -> torch.Tensor:
 
         # message passing with continuous edge weights
-        for layer in self.layers:
+        for layer, norm in zip(self.layers, self.norms):
             x = layer(x, edge_index, edge_weight=edge_weight)
+            x = norm(x)
             x = F.relu(x)
             x = self.dropout(x)
 
         # pool node features into a single graph representation
-        x = global_mean_pool(x, batch)
+        x = global_add_pool(x, batch)
         return self.classifier(x)
 
     def _shared_step(self, batch, stage: str) -> torch.Tensor:

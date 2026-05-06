@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import torch_geometric.data.data
 from torch_geometric.data import Data
 
 

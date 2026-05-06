@@ -21,8 +21,8 @@ class DataConfig:  # TODO: Confirm and potentially expand data-related hyperpara
 
 @dataclass
 class TrainingConfig:  # TODO: Confirm and potentially expand hyperparameters
-    max_epochs: int = 5
-    early_stopping_patience: int = 5
+    max_epochs: int = 50
+    early_stopping_patience: int = 15
     learning_rate: float = 1e-3
     weight_decay: float = 1e-5
 

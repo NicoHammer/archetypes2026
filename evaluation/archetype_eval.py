@@ -421,6 +421,9 @@ def evaluate_pair(
     force_regenerate: bool,
     accelerator: str = "auto",
 ) -> EvalResult:
+    # Ensure exact same initialization whether run alone or inside a batch
+    pl.seed_everything(seed, workers=True)
+
     if (model_name, archetype) not in SUPPORTED_MODEL_ARCHETYPE:
         return EvalResult(
             model=model_name,
@@ -462,6 +465,7 @@ def evaluate_pair(
         enable_checkpointing=True,
         enable_progress_bar=True,
         callbacks=_get_trainer_callbacks(),
+        gradient_clip_val=1.0,
     )
 
     trainer.fit(model, datamodule=datamodule)
@@ -551,7 +555,6 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    pl.seed_everything(args.seed, workers=True)
 
     models, archetypes = _expand_choices(args.model, args.archetype)
 

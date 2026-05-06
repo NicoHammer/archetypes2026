@@ -26,7 +26,6 @@ def _():
     import matplotlib.pyplot as plt
     import networkx as nx
     import numpy as np
-    from sklearn.metrics import f1_score
     from torch.utils.data import Dataset
 
     from data_generation.label import Label
@@ -58,7 +57,6 @@ def _():
         MLP,
         PyGDataLoader,
         StdDataLoader,
-        f1_score,
         math,
         mo,
         np,
@@ -84,12 +82,16 @@ def _(mo):
 @app.cell
 def _(Dataset, Enum, Label, math, mo, nx, torch):
     class TopologyRule(Enum):
-        V1_CYCLES = "V1: 1 Global Cycle vs 2 Disconnected Cycles"
-        V2_REGULAR = "V2: Cycle Graph vs Bipartite Regular Graph"
-        V3_TREE_VS_CYCLE = "V3: Tree (No Cycles) vs Cycle-heavy Graph"
-        V4_STARS = "V4: Single Hub (Star) vs Decentralized Path"
-        V5_CLIQUES = "V5: Planted K-Clique vs Random Erdos-Renyi"
-        V6_BIPARTITE = "V6: Pure Bipartite vs Erdos-Renyi (Same Density)"
+        # CATEGORY 1: Trivial Features (MLP succeeds)
+        V1_TRIVIAL_STAR_PATH = "Cat 1: Star Hub vs Long Path (Different Degrees)"
+        V2_TRIVIAL_DENSITY = "Cat 1: Dense Graph vs Sparse Graph (Different Degrees)"
+
+        # CATEGORY 2: Relational Neighborhoods (MLP fails, GCN & GIN succeed)
+        V3_RELATIONAL_SNAKE = "Cat 2: 1 Long Path vs 1 Cycle + Isolated Edge (Identical Degrees)"
+        V4_RELATIONAL_FRAGMENTS = "Cat 2: Paths vs Squares + Edges (Identical Degrees)"
+
+        # CATEGORY 3: Strict Isomorphism (MLP & GCN fail, GIN succeeds)
+        V5_ISOMORPH_RINGS = "Cat 3: 1 Large Cycle vs 2 Small Cycles (Strict 2-Regular)"
 
     class CustomGCNDataset(Dataset):
         def __init__(
@@ -111,8 +113,10 @@ def _(Dataset, Enum, Label, math, mo, nx, torch):
                 raise ValueError(
                     f"Vector dimension d={self.d} must be a perfect square."
                 )
-            if self.N < 6:
-                raise ValueError("N must be >= 6 for reliable structural generation.")
+            if self.N < 8 or self.N % 4 != 0:
+                raise ValueError(
+                    "N must be a multiple of 4 (>= 8) for these precise archetypes (e.g., d=64, 100, 144)."
+                )
 
         def __len__(self) -> int:
             return self.size
@@ -120,61 +124,58 @@ def _(Dataset, Enum, Label, math, mo, nx, torch):
         def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
             generator = torch.Generator().manual_seed(self.seed + idx)
             y = idx % 2
-            matrix = torch.zeros((self.N, self.N))
-            node_features = (
-                torch.ones(self.N)
-                + torch.randn(self.N, generator=generator) * self.noise_std
-            )
-            matrix += torch.diag(node_features)
 
-            # use explicitly seeded NetworkX generators for determinism
             _nx_seed = self.seed + idx
-            if self.rule == TopologyRule.V1_CYCLES:
-                if y == 1:
-                    G = nx.cycle_graph(self.N)
-                else:
-                    G = nx.disjoint_union(
-                        nx.cycle_graph(self.N // 2),
-                        nx.cycle_graph(self.N - self.N // 2),
-                    )
 
-            elif self.rule == TopologyRule.V2_REGULAR:
-                if y == 1:
-                    G = nx.cycle_graph(self.N)
-                else:
-                    G = (
-                        nx.circular_ladder_graph(self.N // 2)
-                        if self.N % 2 == 0
-                        else nx.cycle_graph(self.N)
-                    )
-
-            elif self.rule == TopologyRule.V3_TREE_VS_CYCLE:
-                if y == 1:
-                    G = nx.random_tree(self.N, seed=_nx_seed)
-                else:
-                    G = nx.watts_strogatz_graph(self.N, k=4, p=0.1, seed=_nx_seed)
-
-            elif self.rule == TopologyRule.V4_STARS:
+            # ==========================================
+            # CAT 1: TRIVIAL (MLP Wins)
+            # ==========================================
+            if self.rule == TopologyRule.V1_TRIVIAL_STAR_PATH:
                 if y == 1:
                     G = nx.star_graph(self.N - 1)
                 else:
                     G = nx.path_graph(self.N)
 
-            elif self.rule == TopologyRule.V5_CLIQUES:
+            elif self.rule == TopologyRule.V2_TRIVIAL_DENSITY:
                 if y == 1:
-                    k = max(3, self.N // 3)
-                    G = nx.caveman_graph(2, k)
-                    if G.number_of_nodes() < self.N:
-                        G.add_nodes_from(range(G.number_of_nodes(), self.N))
+                    G = nx.erdos_renyi_graph(self.N, p=0.8, seed=_nx_seed)
                 else:
-                    G = nx.erdos_renyi_graph(self.N, p=0.3, seed=_nx_seed)
+                    G = nx.erdos_renyi_graph(self.N, p=0.15, seed=_nx_seed)
 
-            elif self.rule == TopologyRule.V6_BIPARTITE:
+            # ==========================================
+            # CAT 2: RELATIONAL (GCN Wins, MLP Fails)
+            # Both classes share EXACTLY the same degrees.
+            # ==========================================
+            elif self.rule == TopologyRule.V3_RELATIONAL_SNAKE:
                 if y == 1:
-                    n1 = self.N // 2
-                    G = nx.bipartite.random_graph(n1, self.N - n1, p=0.4, seed=_nx_seed)
+                    G = nx.path_graph(self.N)
                 else:
-                    G = nx.erdos_renyi_graph(self.N, p=0.4, seed=_nx_seed)
+                    G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
+
+            elif self.rule == TopologyRule.V4_RELATIONAL_FRAGMENTS:
+                # Both yield exactly N/2 degree-1 nodes and N/2 degree-2 nodes.
+                if y == 1:
+                    # N/4 paths of length 4.
+                    paths = [nx.path_graph(4) for _ in range(self.N // 4)]
+                    G = nx.disjoint_union_all(paths)
+                else:
+                    # N/4 isolated edges + N/8 squares.
+                    edges = [nx.path_graph(2) for _ in range(self.N // 4)]
+                    squares = [nx.cycle_graph(4) for _ in range(self.N // 8)]
+                    G = nx.disjoint_union_all(edges + squares)
+
+            # ==========================================
+            # CAT 3: ISOMORPHISM (GIN Wins, GCN & MLP Fail)
+            # Strictly uniform degrees across all nodes.
+            # ==========================================
+            elif self.rule == TopologyRule.V5_ISOMORPH_RINGS:
+                if y == 1:
+                    G = nx.cycle_graph(self.N)
+                else:
+                    G = nx.disjoint_union(
+                        nx.cycle_graph(self.N // 2), nx.cycle_graph(self.N // 2)
+                    )
+
             else:
                 G = nx.empty_graph(self.N)
 
@@ -183,9 +184,17 @@ def _(Dataset, Enum, Label, math, mo, nx, torch):
             )
             G = nx.relabel_nodes(G, mapping)
 
+            matrix = torch.zeros((self.N, self.N))
             for u, v in G.edges():
                 matrix[u, v] = 1.0
                 matrix[v, u] = 1.0
+
+            degrees = matrix.sum(dim=1)
+            node_features = (
+                degrees
+                + (torch.randn(self.N, generator=generator) * self.noise_std)
+            )
+            matrix += torch.diag(node_features)
 
             return matrix.flatten(), y, Label.RELATIONAL
 
@@ -206,7 +215,7 @@ def _(Dataset, Enum, Label, math, mo, nx, torch):
 
     ui_rule = mo.ui.dropdown(
         options={r.value: r for r in TopologyRule},
-        value=TopologyRule.V1_CYCLES.value,
+        value=TopologyRule.V3_RELATIONAL_SNAKE.value,
         label="Select Interactive Topological Variant:",
     )
 
@@ -286,9 +295,92 @@ def _(
 
 
 @app.cell
-def _(base_pyg_data, mo, nx, plt):
-    mo.md("### 3. Topological Rule Verification")
+def _(mo):
+    mo.md("""
+    ### 3. Topological Rule Verification (Interactive)
+    """)
+    return
 
+
+@app.cell
+def _(mo):
+    ui_node_size = mo.ui.slider(
+        start=500, stop=4000, step=100, value=1500, label="Node Size"
+    )
+    ui_edge_width = mo.ui.slider(
+        start=1.0, stop=10.0, step=0.5, value=2.0, label="Edge Thickness"
+    )
+    ui_spring_k = mo.ui.slider(
+        start=0.1, stop=5.0, step=0.1, value=1.5, label="Node Spacing (Spring 'k')"
+    )
+
+    ui_layout = mo.ui.dropdown(
+        options=[
+            "smart_components",
+            "kamada_kawai",
+            "planar",
+            "spring",
+            "circular",
+            "shell",
+        ],
+        value="spring",
+        label="Layout Algorithm",
+    )
+    ui_node_color = mo.ui.dropdown(
+        options=["lightblue", "lightgreen", "salmon", "plum", "gold"],
+        value="lightblue",
+        label="Node Color",
+    )
+    ui_edge_color = mo.ui.dropdown(
+        options=["gray", "black", "red", "blue", "teal"],
+        value="gray",
+        label="Edge Color",
+    )
+
+    ui_show_labels = mo.ui.multiselect(
+        options=["Node IDs", "Node Values", "Edge Weights"],
+        value=["Node IDs", "Node Values"],
+        label="Visible Labels",
+    )
+
+    viz_controls = mo.vstack(
+        [
+            mo.hstack(
+                [ui_layout, ui_node_color, ui_edge_color, ui_show_labels],
+                justify="space-around",
+            ),
+            mo.hstack(
+                [ui_node_size, ui_edge_width, ui_spring_k], justify="space-around"
+            ),
+        ]
+    )
+    viz_controls
+    return (
+        ui_edge_color,
+        ui_edge_width,
+        ui_layout,
+        ui_node_color,
+        ui_node_size,
+        ui_show_labels,
+        ui_spring_k,
+    )
+
+
+@app.cell
+def _(
+    base_pyg_data,
+    mo,
+    np,
+    nx,
+    plt,
+    ui_edge_color,
+    ui_edge_width,
+    ui_layout,
+    ui_node_color,
+    ui_node_size,
+    ui_show_labels,
+    ui_spring_k,
+):
     _pos_graph = next(g for g in base_pyg_data if g.y.item() == 1.0)
     _neg_graph = next(g for g in base_pyg_data if g.y.item() == 0.0)
 
@@ -298,31 +390,103 @@ def _(base_pyg_data, mo, nx, plt):
         (_pos_graph, "Positive Class"),
         (_neg_graph, "Negative Class"),
     ]:
-        _fig, _ax = plt.subplots(figsize=(5, 4))
+        _fig, _ax = plt.subplots(figsize=(7, 6))
 
         _G = nx.Graph()
         _nodes = list(range(_data.num_nodes))
         _G.add_nodes_from(_nodes)
 
         _edges = _data.edge_index.t().tolist()
-        for _u, _v in _edges:
-            _G.add_edge(_u, _v)
+        _has_weights = hasattr(_data, "edge_weight") and _data.edge_weight is not None
+
+        if _has_weights:
+            _weights = _data.edge_weight.tolist()
+            for (_u, _v), _w in zip(_edges, _weights):
+                _G.add_edge(_u, _v, weight=_w)
+        else:
+            for _u, _v in _edges:
+                _G.add_edge(_u, _v, weight=1.0)
 
         _features = _data.x.flatten().tolist()
-        _labels = {i: f"{i}\n({_features[i]:.1f})" for i in _nodes}
+        _node_labels = {}
+        for i in _nodes:
+            parts = []
+            if "Node IDs" in ui_show_labels.value:
+                parts.append(str(i))
+            if "Node Values" in ui_show_labels.value:
+                parts.append(f"({_features[i]:.2f})")
+            _node_labels[i] = "\n".join(parts)
 
-        _pos = nx.spring_layout(_G, seed=42)
+        try:
+            if ui_layout.value == "smart_components":
+                _pos = {}
+                _comps = sorted(nx.connected_components(_G), key=len, reverse=True)
+                _offset_x = 0
+                for _comp in _comps:
+                    _sub_G = _G.subgraph(_comp)
+                    _sub_pos = nx.kamada_kawai_layout(_sub_G)
+
+                    _xs = [p[0] for p in _sub_pos.values()]
+                    _width = max(_xs) - min(_xs) if _xs else 1
+                    if _width == 0:
+                        _width = 1
+
+                    for _n, (_x, _y) in _sub_pos.items():
+                        _pos[_n] = np.array([_x + _offset_x, _y])
+                    _offset_x += _width + 1.0
+
+            elif ui_layout.value == "kamada_kawai":
+                _pos = nx.kamada_kawai_layout(_G)
+            elif ui_layout.value == "planar":
+                try:
+                    _pos = nx.planar_layout(_G)
+                except nx.NetworkXException:
+                    _pos = nx.spring_layout(_G, seed=42)
+            elif ui_layout.value == "circular":
+                _pos = nx.circular_layout(_G)
+            elif ui_layout.value == "shell":
+                _pos = nx.shell_layout(_G)
+            else:
+                _k_val = (
+                    ui_spring_k.value / (_data.num_nodes**0.5)
+                    if _data.num_nodes > 0
+                    else None
+                )
+                _pos = nx.spring_layout(_G, seed=42, k=_k_val)
+        except Exception:
+            _k_val = (
+                ui_spring_k.value / (_data.num_nodes**0.5)
+                if _data.num_nodes > 0
+                else None
+            )
+            _pos = nx.spring_layout(_G, seed=42, k=_k_val)
+
         nx.draw(
             _G,
             _pos,
             ax=_ax,
-            labels=_labels,
-            node_color="lightblue",
-            edge_color="gray",
-            node_size=1000,
-            font_size=8,
+            labels=_node_labels,
+            node_color=ui_node_color.value,
+            edge_color=ui_edge_color.value,
+            node_size=ui_node_size.value,
+            width=ui_edge_width.value,
+            font_size=9,
             font_weight="bold",
         )
+
+        if "Edge Weights" in ui_show_labels.value:
+            _edge_labels = nx.get_edge_attributes(_G, "weight")
+            _formatted_edge_labels = {k: f"{v:.1f}" for k, v in _edge_labels.items()}
+            nx.draw_networkx_edge_labels(
+                _G,
+                _pos,
+                edge_labels=_formatted_edge_labels,
+                font_color="darkred",
+                font_size=8,
+                label_pos=0.5,
+                ax=_ax,
+            )
+
         _ax.set_title(_title)
         _fig.tight_layout()
         _figs.append(_fig)
@@ -333,7 +497,7 @@ def _(base_pyg_data, mo, nx, plt):
 
 
 @app.cell
-def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, f1_score, torch):
+def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, torch):
     from torch import nn
     from torch_geometric.nn import GINConv, global_add_pool
 
@@ -409,7 +573,7 @@ def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, f1_score, torch):
             )
 
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-5)
-        history = {"loss": [], "val_acc": [], "val_f1": []}
+        history = {"loss": [], "val_acc": []}
 
         for epoch in range(epochs):
             model.train()
@@ -461,12 +625,7 @@ def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, f1_score, torch):
             _all_labels_cat = torch.cat(all_labels).cpu().numpy()
 
             _acc = (_all_preds_cat == _all_labels_cat).mean()
-            _f1 = f1_score(
-                _all_labels_cat, _all_preds_cat, average="macro", zero_division=0
-            )
-
             history["val_acc"].append(_acc)
-            history["val_f1"].append(_f1)
 
         num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         return history, num_params
@@ -560,15 +719,7 @@ def _(
             marker="s",
             label="Val Acc",
         )
-        _ax_twin.plot(
-            range(1, ui_epochs.value + 1),
-            _hist["val_f1"],
-            "r-",
-            marker="^",
-            label="Val F1",
-            linestyle=":",
-        )
-        _ax_twin.set_ylabel("Metrics")
+        _ax_twin.set_ylabel("Validation Accuracy")
         _ax_twin.set_ylim(0, 1.05)
         _ax.set_title(f"{_title} ({_params:,} Params)")
         _ax_twin.legend(loc="lower right")
@@ -605,12 +756,10 @@ def _(
 ):
     size_sweep_vals = [128, 256, 512, 1024]
     size_acc_gcn, size_acc_gin, size_acc_mlp = [], [], []
-    size_f1_gcn, size_f1_gin, size_f1_mlp = [], [], []
 
     with mo.status.spinner(f"Running Sample Size Sweep ({ui_seeds.value} seeds)..."):
         for _s in size_sweep_vals:
             _a_gcn, _a_gin, _a_mlp = [], [], []
-            _f_gcn, _f_gin, _f_mlp = [], [], []
 
             for _seed_idx in range(ui_seeds.value):
                 _curr_seed = 42 + _seed_idx
@@ -652,41 +801,18 @@ def _(
                 )
 
                 _a_gcn.append(_hgcn["val_acc"][-1])
-                _f_gcn.append(_hgcn["val_f1"][-1])
                 _a_gin.append(_hgin["val_acc"][-1])
-                _f_gin.append(_hgin["val_f1"][-1])
                 _a_mlp.append(_hmlp["val_acc"][-1])
-                _f_mlp.append(_hmlp["val_f1"][-1])
 
             size_acc_gcn.append(np.mean(_a_gcn))
-            size_f1_gcn.append(np.mean(_f_gcn))
             size_acc_gin.append(np.mean(_a_gin))
-            size_f1_gin.append(np.mean(_f_gin))
             size_acc_mlp.append(np.mean(_a_mlp))
-            size_f1_mlp.append(np.mean(_f_mlp))
-    return (
-        size_acc_gcn,
-        size_acc_gin,
-        size_acc_mlp,
-        size_f1_gcn,
-        size_f1_gin,
-        size_f1_mlp,
-        size_sweep_vals,
-    )
+    return size_acc_gcn, size_acc_gin, size_acc_mlp, size_sweep_vals
 
 
 @app.cell
-def _(
-    plt,
-    size_acc_gcn,
-    size_acc_gin,
-    size_acc_mlp,
-    size_f1_gcn,
-    size_f1_gin,
-    size_f1_mlp,
-    size_sweep_vals,
-):
-    _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 4))
+def _(plt, size_acc_gcn, size_acc_gin, size_acc_mlp, size_sweep_vals):
+    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
     _ax1.plot(size_sweep_vals, size_acc_gcn, marker="o", color="purple", label="GCN")
     _ax1.plot(size_sweep_vals, size_acc_gin, marker="D", color="teal", label="GIN")
@@ -705,22 +831,6 @@ def _(
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
     _ax1.legend()
     _ax1.grid(True, alpha=0.3)
-
-    _ax2.plot(size_sweep_vals, size_f1_gcn, marker="o", color="purple", label="GCN")
-    _ax2.plot(size_sweep_vals, size_f1_gin, marker="D", color="teal", label="GIN")
-    _ax2.plot(
-        size_sweep_vals,
-        size_f1_mlp,
-        marker="s",
-        color="gray",
-        linestyle="--",
-        label="MLP",
-    )
-    _ax2.set_title("Data Efficiency: Macro F1-Score")
-    _ax2.set_xlabel("Dataset Size")
-    _ax2.set_ylabel("Macro F1-Score")
-    _ax2.set_ylim(0.0, 1.05)
-    _ax2.grid(True, alpha=0.3)
 
     _fig.tight_layout()
     _fig
@@ -750,13 +860,11 @@ def _(
 ):
     cap_sweep_vals = [8, 16, 32, 64]
     cap_acc_gcn, cap_acc_gin, cap_acc_mlp = [], [], []
-    cap_f1_gcn, cap_f1_gin, cap_f1_mlp = [], [], []
     cap_params_gcn, cap_params_gin, cap_params_mlp = [], [], []
 
     with mo.status.spinner(f"Running Capacity Sweep ({ui_seeds.value} seeds)..."):
         for _w in cap_sweep_vals:
             _a_gcn, _a_gin, _a_mlp = [], [], []
-            _f_gcn, _f_gin, _f_mlp = [], [], []
             _p_gcn, _p_gin, _p_mlp = 0, 0, 0
 
             for _seed_idx in range(ui_seeds.value):
@@ -788,28 +896,19 @@ def _(
                 )
 
                 _a_gcn.append(_hgcn["val_acc"][-1])
-                _f_gcn.append(_hgcn["val_f1"][-1])
                 _a_gin.append(_hgin["val_acc"][-1])
-                _f_gin.append(_hgin["val_f1"][-1])
                 _a_mlp.append(_hmlp["val_acc"][-1])
-                _f_mlp.append(_hmlp["val_f1"][-1])
 
             cap_acc_gcn.append(np.mean(_a_gcn))
-            cap_f1_gcn.append(np.mean(_f_gcn))
             cap_params_gcn.append(_p_gcn)
             cap_acc_gin.append(np.mean(_a_gin))
-            cap_f1_gin.append(np.mean(_f_gin))
             cap_params_gin.append(_p_gin)
             cap_acc_mlp.append(np.mean(_a_mlp))
-            cap_f1_mlp.append(np.mean(_f_mlp))
             cap_params_mlp.append(_p_mlp)
     return (
         cap_acc_gcn,
         cap_acc_gin,
         cap_acc_mlp,
-        cap_f1_gcn,
-        cap_f1_gin,
-        cap_f1_mlp,
         cap_params_gcn,
         cap_params_gin,
         cap_params_mlp,
@@ -821,15 +920,12 @@ def _(
     cap_acc_gcn,
     cap_acc_gin,
     cap_acc_mlp,
-    cap_f1_gcn,
-    cap_f1_gin,
-    cap_f1_mlp,
     cap_params_gcn,
     cap_params_gin,
     cap_params_mlp,
     plt,
 ):
-    _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 4))
+    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
     _ax1.plot(cap_params_gcn, cap_acc_gcn, marker="o", color="purple", label="GCN")
     _ax1.plot(cap_params_gin, cap_acc_gin, marker="D", color="teal", label="GIN")
@@ -849,23 +945,6 @@ def _(
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
     _ax1.legend()
     _ax1.grid(True, alpha=0.3)
-
-    _ax2.plot(cap_params_gcn, cap_f1_gcn, marker="o", color="purple", label="GCN")
-    _ax2.plot(cap_params_gin, cap_f1_gin, marker="D", color="teal", label="GIN")
-    _ax2.plot(
-        cap_params_mlp,
-        cap_f1_mlp,
-        marker="s",
-        color="gray",
-        linestyle="--",
-        label="MLP",
-    )
-    _ax2.set_title("Expressivity: Macro F1-Score")
-    _ax2.set_xlabel("Trainable Parameters")
-    _ax2.set_ylabel("Macro F1-Score")
-    _ax2.set_ylim(0.0, 1.05)
-    _ax2.set_xscale("log")
-    _ax2.grid(True, alpha=0.3)
 
     _fig.tight_layout()
     _fig
@@ -899,12 +978,10 @@ def _(
 ):
     noise_sweep_vals = [0.0, 0.2, 0.5, 1.0, 2.0]
     noise_acc_gcn, noise_acc_gin, noise_acc_mlp = [], [], []
-    noise_f1_gcn, noise_f1_gin, noise_f1_mlp = [], [], []
 
     with mo.status.spinner(f"Running Noise Sweep ({ui_seeds.value} seeds)..."):
         for _n_val in noise_sweep_vals:
             _a_gcn, _a_gin, _a_mlp = [], [], []
-            _f_gcn, _f_gin, _f_mlp = [], [], []
 
             for _seed_idx in range(ui_seeds.value):
                 _curr_seed = 42 + _seed_idx
@@ -946,41 +1023,18 @@ def _(
                 )
 
                 _a_gcn.append(_hgcn["val_acc"][-1])
-                _f_gcn.append(_hgcn["val_f1"][-1])
                 _a_gin.append(_hgin["val_acc"][-1])
-                _f_gin.append(_hgin["val_f1"][-1])
                 _a_mlp.append(_hmlp["val_acc"][-1])
-                _f_mlp.append(_hmlp["val_f1"][-1])
 
             noise_acc_gcn.append(np.mean(_a_gcn))
-            noise_f1_gcn.append(np.mean(_f_gcn))
             noise_acc_gin.append(np.mean(_a_gin))
-            noise_f1_gin.append(np.mean(_f_gin))
             noise_acc_mlp.append(np.mean(_a_mlp))
-            noise_f1_mlp.append(np.mean(_f_mlp))
-    return (
-        noise_acc_gcn,
-        noise_acc_gin,
-        noise_acc_mlp,
-        noise_f1_gcn,
-        noise_f1_gin,
-        noise_f1_mlp,
-        noise_sweep_vals,
-    )
+    return noise_acc_gcn, noise_acc_gin, noise_acc_mlp, noise_sweep_vals
 
 
 @app.cell
-def _(
-    noise_acc_gcn,
-    noise_acc_gin,
-    noise_acc_mlp,
-    noise_f1_gcn,
-    noise_f1_gin,
-    noise_f1_mlp,
-    noise_sweep_vals,
-    plt,
-):
-    _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 4))
+def _(noise_acc_gcn, noise_acc_gin, noise_acc_mlp, noise_sweep_vals, plt):
+    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
     _ax1.plot(noise_sweep_vals, noise_acc_gcn, marker="o", color="purple", label="GCN")
     _ax1.plot(noise_sweep_vals, noise_acc_gin, marker="D", color="teal", label="GIN")
@@ -999,22 +1053,6 @@ def _(
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
     _ax1.legend()
     _ax1.grid(True, alpha=0.3)
-
-    _ax2.plot(noise_sweep_vals, noise_f1_gcn, marker="o", color="purple", label="GCN")
-    _ax2.plot(noise_sweep_vals, noise_f1_gin, marker="D", color="teal", label="GIN")
-    _ax2.plot(
-        noise_sweep_vals,
-        noise_f1_mlp,
-        marker="s",
-        color="gray",
-        linestyle="--",
-        label="MLP",
-    )
-    _ax2.set_title("Robustness: Macro F1-Score")
-    _ax2.set_xlabel("Noise Std")
-    _ax2.set_ylabel("Macro F1-Score")
-    _ax2.set_ylim(0.0, 1.05)
-    _ax2.grid(True, alpha=0.3)
 
     _fig.tight_layout()
     _fig
@@ -1123,7 +1161,6 @@ def _(hm_gcn, hm_gin, hm_mlp, hm_sizes, hm_widths, np, plt, ui_epochs):
                     fontweight="bold",
                 )
 
-    _fig.colorbar(_im, ax=_axes.ravel().tolist(), label="Validation Accuracy")
     _fig.tight_layout()
     _fig
     return
@@ -1142,11 +1179,7 @@ def _(mo):
 def _(TopologyRule, mo):
     ui_sweep_rules = mo.ui.multiselect(
         options={r.value: r for r in TopologyRule},
-        value=[
-            TopologyRule.V1_CYCLES.value,
-            TopologyRule.V4_STARS.value,
-            TopologyRule.V6_BIPARTITE.value,
-        ],
+        value=[],
         label="Select Rules to include in the Sweep Matrix:",
     )
     ui_sweep_rules
@@ -1171,13 +1204,11 @@ def _(
     ui_sweep_rules,
 ):
     rule_acc_gcn, rule_acc_gin, rule_acc_mlp = {}, {}, {}
-    rule_f1_gcn, rule_f1_gin, rule_f1_mlp = {}, {}, {}
 
     with mo.status.spinner(f"Running topology sweeps ({ui_seeds.value} seeds)..."):
         if ui_sweep_rules.value:
             for _rule in ui_sweep_rules.value:
                 _a_gcn, _a_gin, _a_mlp = [], [], []
-                _f_gcn, _f_gin, _f_mlp = [], [], []
 
                 for _seed_idx in range(ui_seeds.value):
                     _curr_seed = 42 + _seed_idx
@@ -1224,27 +1255,15 @@ def _(
                     )
 
                     _a_gcn.append(_hgcn["val_acc"][-1])
-                    _f_gcn.append(_hgcn["val_f1"][-1])
                     _a_gin.append(_hgin["val_acc"][-1])
-                    _f_gin.append(_hgin["val_f1"][-1])
                     _a_mlp.append(_hmlp["val_acc"][-1])
-                    _f_mlp.append(_hmlp["val_f1"][-1])
 
-                _r_name = _rule.value.split(":")[0]
+                _r_name = _rule.name.split("_")[0]
+
                 rule_acc_gcn[_r_name] = np.mean(_a_gcn)
-                rule_f1_gcn[_r_name] = np.mean(_f_gcn)
                 rule_acc_gin[_r_name] = np.mean(_a_gin)
-                rule_f1_gin[_r_name] = np.mean(_f_gin)
                 rule_acc_mlp[_r_name] = np.mean(_a_mlp)
-                rule_f1_mlp[_r_name] = np.mean(_f_mlp)
-    return (
-        rule_acc_gcn,
-        rule_acc_gin,
-        rule_acc_mlp,
-        rule_f1_gcn,
-        rule_f1_gin,
-        rule_f1_mlp,
-    )
+    return rule_acc_gcn, rule_acc_gin, rule_acc_mlp
 
 
 @app.cell
@@ -1255,16 +1274,13 @@ def _(
     rule_acc_gcn,
     rule_acc_gin,
     rule_acc_mlp,
-    rule_f1_gcn,
-    rule_f1_gin,
-    rule_f1_mlp,
     ui_noise,
     ui_samples,
     ui_sweep_rules,
 ):
-    _fig = None
+    _fig_out = None
     if ui_sweep_rules.value:
-        _fig, (_ax1, _ax2) = plt.subplots(2, 1, figsize=(10, 10))
+        _fig, _ax1 = plt.subplots(1, 1, figsize=(12, 5))
 
         _names = list(rule_acc_gcn.keys())
         _x = np.arange(len(_names))
@@ -1293,6 +1309,7 @@ def _(
         _ax1.set_xticklabels(_names)
         _ax1.set_ylim(0.4, 1.05)
         _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.8, label="Random Guess")
+
         for _bars, _color in zip(
             [_bars_gcn1, _bars_gin1, _bars_mlp1], ["purple", "teal", "gray"]
         ):
@@ -1309,34 +1326,10 @@ def _(
                 )
         _ax1.legend(loc="lower right")
 
-        _bars_gcn2 = _ax2.bar(_x - _w, list(rule_f1_gcn.values()), _w, color="purple")
-        _bars_gin2 = _ax2.bar(_x, list(rule_f1_gin.values()), _w, color="teal")
-        _bars_mlp2 = _ax2.bar(
-            _x + _w, list(rule_f1_mlp.values()), _w, color="gray", alpha=0.7
-        )
-
-        _ax2.set_ylabel("Macro F1-Score")
-        _ax2.set_xticks(_x)
-        _ax2.set_xticklabels(_names)
-        _ax2.set_ylim(0.0, 1.05)
-        for _bars, _color in zip(
-            [_bars_gcn2, _bars_gin2, _bars_mlp2], ["purple", "teal", "gray"]
-        ):
-            for _b in _bars:
-                _ax2.text(
-                    _b.get_x() + _b.get_width() / 2,
-                    _b.get_height() + 0.01,
-                    f"{_b.get_height():.2f}",
-                    ha="center",
-                    va="bottom",
-                    fontweight="bold",
-                    fontsize=9,
-                    color=_color,
-                )
-
         _fig.tight_layout()
+        _fig_out = _fig
 
-    _fig if _fig is not None else mo.md(
+    _fig_out if _fig_out is not None else mo.md(
         "*Enable 'Sweep Rules' to see the comparison plot.*"
     )
     return

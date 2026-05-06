@@ -5,13 +5,20 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "efficient-kan",
     "lightning>=2.6.1",
     "marimo>=0.23.2",
     "matplotlib>=3.10.8",
+    "pandas>=3.0.2",
+    "plotly>=6.7.0",
     "torch>=2.5.1",
+    "torch-geometric>=2.7.0",
     "torchaudio>=2.5.1",
     "torchmetrics>=1.9.0",
     "torchvision>=0.20.1",
+    "ruff",
+    "torchshow>=0.5.2",
+    "scikit-learn>=1.8.0",
 ]
 
 [[tool.uv.index]]
@@ -19,7 +26,9 @@ name = "pytorch-cu121"
 url = "https://download.pytorch.org/whl/cu121"
 explicit = true
 
+# Use CUDA on Linux or Windows
 [tool.uv.sources]
-torch = { index = "pytorch-cu121" }
-torchvision = { index = "pytorch-cu121" }
-torchaudio = { index = "pytorch-cu121" }
+torch = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+torchaudio = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+efficient-kan = { git = "https://github.com/Blealtan/efficient-kan.git" }

@@ -222,3 +222,6 @@ data/
 checkpoints/
 *.pt
 *.ckpt
+
+# Training data log
+logs/

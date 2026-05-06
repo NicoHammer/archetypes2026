@@ -44,6 +44,18 @@ class MLPConfig:
 
 
 @dataclass
+class TransformerConfig:
+    """Tunable hyperparameters specifically for the Transformer."""
+
+    n_tokens: int = 8      # input_dim must be divisible by n_tokens
+    d_model: int = 32
+    n_heads: int = 4
+    n_layers: int = 2
+    dim_feedforward: int = 64
+    dropout: float = 0.1
+
+
+@dataclass
 class GCNConfig:
     """Tunable hyperparameters specifically for the GCN."""
 
@@ -59,6 +71,7 @@ class GCNConfig:
 @dataclass
 class KANConfig:
     """Tunable hyperparameters specifically for the KAN."""
+
 
     hidden_dims: tuple[int, ...] = (32, 32)
     # TODO: Runan - explore hyperparameters
@@ -80,8 +93,10 @@ class ProjectConfig:
 
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
+    transformer: TransformerConfig = field(default_factory=TransformerConfig)
     gcn: GCNConfig = field(default_factory=GCNConfig)
     kan: KANConfig = field(default_factory=KANConfig)
+
 
 
 config = ProjectConfig()

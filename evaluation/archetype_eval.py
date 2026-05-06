@@ -19,6 +19,8 @@ from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gcn_gen import generate_gcn_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from data_generation.transformer_gen import generate_transformer_dataset
+from data_generation.xor_gen import generate_xor_dataset
+from data_generation.pairwise_dir_gen import generate_pairwise_dir_dataset
 from models.cnn import CNN, SimpleCNN
 from models.gcn import GCN
 from models.mlp import MLP
@@ -41,6 +43,9 @@ ARCHETYPE_CHOICES = [
     "spatial",
     "relational",
     "transformer",
+    "xor",
+    "pairwise",
+    "mathematical",
     "all",
 ]
 
@@ -66,6 +71,11 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("rnn", "relational"),
     ("rnn", "transformer"),
     ("rnn", "mlp_example"),
+
+    ("mlp", "xor"),
+    ("transformer", "xor"),
+    ("mlp", "pairwise"),
+    ("transformer", "pairwise"),
 }
 
 
@@ -91,12 +101,14 @@ class ArchetypeDataModule(pl.LightningDataModule):
     def __init__(
         self,
         translated_dataset_path: Path,
+        translated_test_path: Path,
         batch_size: int,
         seed: int,
         model_name: str,
     ) -> None:
         super().__init__()
         self.translated_dataset_path = translated_dataset_path
+        self.translated_test_path = translated_test_path
         self.batch_size = batch_size
         self.seed = seed
         self.model_name = model_name
@@ -112,45 +124,32 @@ class ArchetypeDataModule(pl.LightningDataModule):
         ):
             return
 
-        samples = torch.load(self.translated_dataset_path, weights_only=False)
-        dataset_len = len(samples)
-
-        total_expected = config.data.num_samples + config.data.test_size
-        if dataset_len < total_expected:
-            raise ValueError(
-                f"Dataset at {self.translated_dataset_path} has length {dataset_len}, "
-                f"but config requires at least num_samples + test_size = {total_expected}."
-            )
-
-        test_samples = samples[: config.data.test_size]
-        train_val_samples = samples[config.data.test_size : total_expected]
+        # Load main train/val samples
+        main_samples = torch.load(self.translated_dataset_path, weights_only=False)
+        # Load separate unseen test samples
+        test_samples = torch.load(self.translated_test_path, weights_only=False)
 
         if self.model_name == "gcn":
-            train_val_dataset = train_val_samples
-            self.test_ds = test_samples
+            train_val_dataset = main_samples
+            test_dataset = test_samples
         else:
-            train_val_dataset = TupleDataset(train_val_samples)
-            self.test_ds = TupleDataset(test_samples)
+            train_val_dataset = TupleDataset(main_samples)
+            test_dataset = TupleDataset(test_samples)
+
+        dataset_len = len(train_val_dataset)
+        if dataset_len < 2:
+            raise ValueError("Need at least 2 samples to split into train/val.")
 
         generator = torch.Generator().manual_seed(self.seed)
 
-        total_split = config.data.train_split + config.data.val_split
-        if total_split <= 0:
-            raise ValueError(
-                "Sum of train_split and val_split must be greater than zero."
-            )
-        train_ratio = config.data.train_split / total_split
+        train_size = max(1, int(dataset_len * config.data.train_split))
+        val_size = dataset_len - train_size
 
-        train_size = max(1, int(config.data.num_samples * train_ratio))
-        val_size = config.data.num_samples - train_size
-
-        if val_size < 1:
-            train_size = max(1, train_size - 1)
-            val_size = 1
 
         self.train_ds, self.val_ds = random_split(
             train_val_dataset, [train_size, val_size], generator=generator
         )
+        self.test_ds = test_dataset
 
     def train_dataloader(self) -> DataLoader:
         if self.train_ds is None:
@@ -371,6 +370,7 @@ def _ensure_translated_dataset(
     archetype: str,
     force_regenerate: bool,
     seed: int,
+    num_samples: int,
 ) -> Path:
     data_dir = Path("data")
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -378,57 +378,57 @@ def _ensure_translated_dataset(
     total_samples = config.data.num_samples + config.data.test_size
 
     # 1. Generation (driven by archetype)
-    if archetype == "mlp_example":
-        raw_path = data_dir / f"mlp_example_raw_samples{total_samples}_seed{seed}.pt"
-        if force_regenerate or not raw_path.exists():
-            generate_mlp_example_dataset(
-                save_path=raw_path,
-                num_samples=total_samples,
-                n=config.data.input_dim,
-                seed=seed,
-            )
-    elif archetype == "relational":
-        raw_path = data_dir / f"relational_raw_samples{total_samples}_seed{seed}.pt"
-        if force_regenerate or not raw_path.exists():
-            generate_gcn_dataset(
-                save_path=raw_path,
-                num_samples=total_samples,
-                n=config.data.input_dim,
-                seed=seed,
-            )
-    elif archetype == "spatial":
-        raw_path = data_dir / f"spatial_raw_samples{total_samples}_seed{seed}.pt"
-        if force_regenerate or not raw_path.exists():
-            generate_cnn_dataset(
-                save_path=raw_path,
-                num_samples=total_samples,
-                n=config.data.input_dim,
-                seed=seed,
-            )
-    elif archetype == "transformer":
-        raw_path = data_dir / f"transformer_raw_samples{total_samples}_seed{seed}.pt"
-        if force_regenerate or not raw_path.exists():
-            generate_transformer_dataset(
-                save_path=raw_path,
-                num_samples=total_samples,
-                n=config.data.input_dim,
-                seed=seed,
-            )
-    elif archetype == "sequential":
-        raw_path = data_dir / f"rnn_raw_samples{total_samples}_seed{seed}.pt"
-        if force_regenerate or not raw_path.exists():
-            from data_generation.rnn_gen import generate_rnn_dataset
+    orig_num_samples = config.data.num_samples
+    try:
+        config.data.num_samples = num_samples
 
-            generate_rnn_dataset(
-                num_samples=total_samples,
-                save_path=raw_path,
-                n=config.data.input_dim,
-                seed=seed,
+        if archetype == "mlp_example":
+            raw_path = data_dir / f"mlp_example_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_mlp_example_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+        elif archetype == "relational":
+            raw_path = data_dir / f"relational_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_gcn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+        elif archetype == "spatial":
+            raw_path = data_dir / f"spatial_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+        elif archetype == "transformer":
+            raw_path = data_dir / f"transformer_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_transformer_dataset(
+                    save_path=raw_path, num_samples=num_samples, n=config.data.input_dim, seed=seed
+                )
+        elif archetype == "sequential":
+            raw_path = data_dir / f"rnn_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                from data_generation.rnn_gen import generate_rnn_dataset
+
+                generate_rnn_dataset(
+                    num_samples=num_samples,
+                    save_path=raw_path,
+                    n=config.data.input_dim,
+                    seed=seed,
+                )
+        elif archetype == "xor":
+            raw_path = data_dir / f"xor_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_xor_dataset(
+                    num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+                )
+        elif archetype == "pairwise":
+            raw_path = data_dir / f"pairwise_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_pairwise_dir_dataset(
+                    num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+                )
+        else:
+            raise NotImplementedError(
+                f"Generation for archetype '{archetype}' is not implemented yet."
             )
-    else:
-        raise NotImplementedError(
-            f"Generation for archetype '{archetype}' is not implemented yet."
-        )
+    finally:
+        config.data.num_samples = orig_num_samples
 
     # 2. Translation (driven by model and archetype)
     translated_path = (
@@ -497,9 +497,18 @@ def evaluate_pair(
         archetype=archetype,
         force_regenerate=force_regenerate,
         seed=seed,
+        num_samples=config.data.num_samples,
+    )
+    translated_test_path = _ensure_translated_dataset(
+        model_name=model_name,
+        archetype=archetype,
+        force_regenerate=force_regenerate,
+        seed=seed + 2 * 10**9,
+        num_samples=config.data.num_test_samples,
     )
     datamodule = ArchetypeDataModule(
         translated_dataset_path=translated_path,
+        translated_test_path=translated_test_path,
         batch_size=batch_size,
         seed=seed,
         model_name=model_name,

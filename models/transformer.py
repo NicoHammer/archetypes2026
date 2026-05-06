@@ -1,4 +1,3 @@
-import math
 import torch
 from torch import nn
 from models.base import ArchetypeModel
@@ -9,8 +8,13 @@ class Transformer(ArchetypeModel):
     Minimal Transformer encoder for binary classification of flat feature vectors.
 
     Tokenization: reshape (B, input_dim) → (B, n_tokens, token_dim) where
-    token_dim = input_dim // n_tokens. Each token is projected to d_model,
-    then processed by n_layers of self-attention. Mean-pool → linear classifier.
+    token_dim = input_dim // n_tokens. Each token is projected to d_model.
+    A learned [CLS] token is prepended; after n_layers of self-attention the
+    CLS output (position 0) is passed to the linear classifier.
+
+    CLS pooling avoids the mean-pooling dilution problem: on tasks where only 2
+    out of n_tokens carry signal, mean pooling averages in (n_tokens-2) noise
+    tokens and weakens the gradient signal reaching the classification head.
     """
 
     def __init__(
@@ -31,14 +35,33 @@ class Transformer(ArchetypeModel):
         assert input_dim % n_tokens == 0, "input_dim must be divisible by n_tokens"
         token_dim = input_dim // n_tokens
 
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
         self.input_proj = nn.Linear(token_dim, d_model)
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=d_model,
-            nhead=n_heads,
-            dim_feedforward=dim_feedforward,
-            dropout=dropout,
-            batch_first=True,
-        )
+
+        if dim_feedforward == 0:
+            # Custom encoder layer with no MLP block (as per micro-transformer recommendations)
+            class NoMLPEncoderLayer(nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.self_attn = nn.MultiheadAttention(
+                        d_model, n_heads, dropout=dropout, batch_first=True
+                    )
+                    self.norm = nn.LayerNorm(d_model)
+                    self.dropout = nn.Dropout(dropout)
+
+                def forward(self, src: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+                    attn_output, _ = self.self_attn(src, src, src, need_weights=False)
+                    return self.norm(src + self.dropout(attn_output))
+
+            encoder_layer = NoMLPEncoderLayer()
+        else:
+            encoder_layer = nn.TransformerEncoderLayer(
+                d_model=d_model,
+                nhead=n_heads,
+                dim_feedforward=dim_feedforward,
+                dropout=dropout,
+                batch_first=True,
+            )
         self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=n_layers)
         self.classifier = nn.Linear(d_model, 1)
 
@@ -47,8 +70,9 @@ class Transformer(ArchetypeModel):
             x = x.unsqueeze(0)
         B = x.size(0)
         n_tokens = self.hparams.n_tokens
-        x = x.float().view(B, n_tokens, -1)   # (B, n_tokens, token_dim)
-        x = self.input_proj(x)                 # (B, n_tokens, d_model)
-        x = self.encoder(x)                    # (B, n_tokens, d_model)
-        x = x.mean(dim=1)                      # (B, d_model)  — mean pool
-        return self.classifier(x)              # (B, 1)
+        x = x.float().view(B, n_tokens, -1)              # (B, n_tokens, token_dim)
+        x = self.input_proj(x)                            # (B, n_tokens, d_model)
+        cls = self.cls_token.expand(B, -1, -1)            # (B, 1, d_model)
+        x = torch.cat([cls, x], dim=1)                    # (B, n_tokens+1, d_model)
+        x = self.encoder(x)                               # (B, n_tokens+1, d_model)
+        return self.classifier(x[:, 0, :])                # (B, 1)  — CLS output

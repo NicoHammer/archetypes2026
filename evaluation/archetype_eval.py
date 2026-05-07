@@ -57,6 +57,7 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
     ("rnn", "sequential"),
+    ("mlp", "sequential"),
 }
 
 
@@ -421,9 +422,6 @@ def evaluate_pair(
     force_regenerate: bool,
     accelerator: str = "auto",
 ) -> EvalResult:
-    # Ensure exact same initialization whether run alone or inside a batch
-    pl.seed_everything(seed, workers=True)
-
     if (model_name, archetype) not in SUPPORTED_MODEL_ARCHETYPE:
         return EvalResult(
             model=model_name,
@@ -555,8 +553,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    pl.seed_everything(args.seed, workers=True)
 
-    models, archetypes = _expand_choices(args.model, args.archetype)
+    models, archetypes = _expand_choices(args.model, args.archetype) 
 
     results: list[EvalResult] = []
     for model_name in models:

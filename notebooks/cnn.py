@@ -66,7 +66,7 @@ def _(config, generate_cnn_dataset, raw_path):
             num_samples=10,
             save_path=raw_path,
             n=config.data.input_dim,
-            seed=42,
+            seed=60,
             # Exagurate the brightness to clearly see the pattern
             brightness = 8,
         )

@@ -55,6 +55,8 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "transformer"),
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
+    ("rnn", "sequential"),
+    ("mlp", "sequential"),
 }
 
 
@@ -311,6 +313,17 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
             spline_order=config.kan.spline_order,
             task_type=task_type,
         )
+    if model_name == "rnn":
+        from models.rnn import RNN
+        return RNN(
+            input_dim=config.data.input_dim,
+            hidden_dim=config.rnn.hidden_dim,
+            num_layers=config.rnn.num_layers,
+            dropout=config.rnn.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+            task_type=task_type,
+        )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
@@ -359,6 +372,11 @@ def _ensure_translated_dataset(
             generate_transformer_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
+    elif archetype == "sequential":
+        raw_path = data_dir / "rnn_raw.pt"
+        if force_regenerate or not raw_path.exists():
+            from data_generation.rnn_gen import generate_rnn_dataset
+            generate_rnn_dataset(num_samples=num_samples, save_path=raw_path)
     else:
         raise NotImplementedError(
             f"Generation for archetype '{archetype}' is not implemented yet."
@@ -382,6 +400,9 @@ def _ensure_translated_dataset(
             translate_transformer_dataset(
                 source_path=raw_path, target_path=translated_path
             )
+        elif model_name == "rnn":
+            from translation.to_rnn import translate_rnn_dataset
+            translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
         else:
             raise NotImplementedError(
                 f"Translation to model '{model_name}' is not implemented yet."
@@ -441,6 +462,7 @@ def evaluate_pair(
         enable_checkpointing=True,
         enable_progress_bar=True,
         callbacks=_get_trainer_callbacks(),
+        gradient_clip_val=1.0,
     )
 
     trainer.fit(model, datamodule=datamodule)
@@ -532,7 +554,7 @@ def main() -> None:
     args = parse_args()
     pl.seed_everything(args.seed, workers=True)
 
-    models, archetypes = _expand_choices(args.model, args.archetype)
+    models, archetypes = _expand_choices(args.model, args.archetype) 
 
     results: list[EvalResult] = []
     for model_name in models:

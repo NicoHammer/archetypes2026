@@ -286,6 +286,9 @@ def _(CNNPattern, mo):
         value=["0.001", "0.01"],
         label="Learning Rates to Sweep",
     )
+    ui_runs = mo.ui.slider(
+        start=1, stop=10, step=1, value=3, label="Independent Runs per Config"
+    )
     ui_run = mo.ui.run_button(label="Run Experiment")
 
     mo.vstack(
@@ -296,10 +299,19 @@ def _(CNNPattern, mo):
             ui_noise,
             ui_epochs,
             ui_lr_values,
+            ui_runs,
             ui_run,
         ]
     )
-    return ui_epochs, ui_lr_values, ui_noise, ui_patterns, ui_run, ui_samples
+    return (
+        ui_epochs,
+        ui_lr_values,
+        ui_noise,
+        ui_patterns,
+        ui_run,
+        ui_runs,
+        ui_samples,
+    )
 
 
 @app.cell
@@ -343,7 +355,7 @@ def _(DataLoader, L, build_model, config, pd):
 
         model = build_model(model_type, config.data.input_dim, lr)
         logger = L.pytorch.loggers.CSVLogger(
-            save_dir="logs", name=f"{model_type}_lr{lr}"
+            save_dir="logs", name=f"{model_type}_lr{lr}_seed{seed}"
         )
 
         early_stop = L.pytorch.callbacks.EarlyStopping(
@@ -367,9 +379,17 @@ def _(DataLoader, L, build_model, config, pd):
         trainer.fit(model, train_loader, val_loader)
 
         metrics = pd.read_csv(f"{logger.log_dir}/metrics.csv")
+
+        loss_list = metrics["train_loss"].dropna().tolist()
+        val_acc_list = metrics["val_metric"].dropna().tolist()
+
+        # explicitely delete model and trainer to free up memory for consequent runs
+        del model
+        del trainer
+
         return {
-            "loss": metrics["train_loss"].dropna().tolist(),
-            "val_acc": metrics["val_metric"].dropna().tolist(),
+            "loss": loss_list,
+            "val_acc": val_acc_list,
         }
 
     return (train_and_evaluate,)
@@ -406,6 +426,7 @@ def _(
 def _(
     CNNPattern,
     mo,
+    np,
     pd,
     prepare_datasets,
     train_and_evaluate,
@@ -414,6 +435,7 @@ def _(
     ui_noise,
     ui_patterns,
     ui_run,
+    ui_runs,
     ui_samples,
 ):
     mo.stop(not ui_run.value, mo.md("Click 'Run Experiment' to start training."))
@@ -427,17 +449,22 @@ def _(
     sweep_sizes = [int(s) for s in ui_samples.value]
     learning_rates = [float(lr) for lr in ui_lr_values.value]
     sweep_patterns = [CNNPattern[name] for name in ui_patterns.value]
+    runs_count = ui_runs.value
     val_size = 512
     max_size = max(sweep_sizes)
 
-    results = []  # one row per (pattern, size, lr), used for the summary table
-    histories = []  # one row per (pattern, size, lr, model), used for the history plot
+    results = []  # one row per (pattern, size, lr) containing stats
+    histories = []  # save all histories for plotting
 
     total = (
-        len(sweep_patterns) * len(sweep_sizes) * len(learning_rates) * len(MODEL_TYPES)
+        len(sweep_patterns)
+        * len(sweep_sizes)
+        * len(learning_rates)
+        * len(MODEL_TYPES)
+        * runs_count
     )
 
-    with mo.status.progress_bar(total=total, title="Running Sweeps") as _bar:
+    with mo.status.progress_bar(total=total, title="Running Stochastic Sweeps") as _bar:
         for _pattern in sweep_patterns:
             val_sets = prepare_datasets(
                 _pattern, val_size, ui_noise.value, seed=999, tag="val"
@@ -448,48 +475,69 @@ def _(
                     _pattern, _size, ui_noise.value, seed=42, tag=str(_size)
                 )
 
-                # TODO see if this is necessary with the patience early-stopping
-                # Scale epochs so each dataset size gets the same total number of gradient steps
                 scaled_epochs = max(1, int(ui_epochs.value * (max_size / _size)))
 
                 for _lr in learning_rates:
                     row = {"Pattern": _pattern.name, "Size": _size, "LR": _lr}
 
                     for _model in MODEL_TYPES:
-                        _bar.update(
-                            increment=1,
-                            subtitle=f"{_pattern.name} | size={_size} | {_model} | lr={_lr}",
-                        )
-                        hist = train_and_evaluate(
-                            train_sets[_model],
-                            val_sets[_model],
-                            _model,
-                            _lr,
-                            scaled_epochs,
-                        )
-                        histories.append(
-                            {
-                                "Pattern": _pattern.name,
-                                "Size": _size,
-                                "LR": _lr,
-                                "Model": _model,
-                                **hist,
-                            }
-                        )
-                        final_acc = hist["val_acc"][-1] if hist["val_acc"] else 0.0
-                        row[f"{_model.upper()} Acc"] = f"{final_acc:.2%}"
-                        row[f"{_model}_raw"] = final_acc
+                        model_run_accs = []
+
+                        # Run multiple times to improve experiment integrity, capture std
+                        for _run_idx in range(runs_count):
+                            current_seed = 42 + _run_idx
+                            _bar.update(
+                                increment=1,
+                                subtitle=f"{_pattern.name} | size={_size} | {_model} | lr={_lr} | run={_run_idx + 1}/{runs_count}",
+                            )
+                            hist = train_and_evaluate(
+                                train_sets[_model],
+                                val_sets[_model],
+                                _model,
+                                _lr,
+                                scaled_epochs,
+                                seed=current_seed,
+                            )
+                            histories.append(
+                                {
+                                    "Pattern": _pattern.name,
+                                    "Size": _size,
+                                    "LR": _lr,
+                                    "Model": _model,
+                                    "Run": _run_idx,
+                                    **hist,
+                                }
+                            )
+                            final_acc = hist["val_acc"][-1] if hist["val_acc"] else 0.0
+                            model_run_accs.append(final_acc)
+
+                        mean_acc = np.mean(model_run_accs)
+                        std_acc = np.std(model_run_accs)
+
+                        row[f"{_model.upper()} Acc"] = f"{mean_acc:.2%} ±{std_acc:.2%}"
+                        row[f"{_model}_mean"] = mean_acc
+                        row[f"{_model}_std"] = std_acc
 
                     results.append(row)
 
     pd.DataFrame(results).to_csv("data/sweep_results.csv", index=False)
 
-    table = mo.ui.table(results, selection=None)
+    display_results = [
+        {
+            k: v
+            for k, v in r.items()
+            if not k.endswith("_mean") and not k.endswith("_std")
+        }
+        for r in results
+    ]
+    table = mo.ui.table(display_results, selection=None)
+
     setup = mo.ui.table(
         {
             "sweep_sizes": sweep_sizes,
             "learning_rates": learning_rates,
             "patterns": [p.name for p in sweep_patterns],
+            "runs_per_config": runs_count,
             "val_size": val_size,
             "epochs": ui_epochs.value,
             "feature_noise": ui_noise.value,
@@ -501,14 +549,14 @@ def _(
 
 @app.cell
 def _(histories, mo):
-    # One dropdown option per (pattern, size, lr) — models are overlaid on the same plot
+    # For simplicity, only plot the first run
     _options = sorted(
         {f"{h['Pattern']} | size={h['Size']} | lr={h['LR']}" for h in histories}
     )
     ui_history_select = mo.ui.dropdown(
         options=_options,
         value=_options[-1] if _options else None,
-        label="Select combination to inspect",
+        label="Select combination to inspect (only first run is shown)",
     )
     return (ui_history_select,)
 
@@ -520,11 +568,14 @@ def _(MODEL_COLORS, MODEL_TYPES, histories, plt, ui_history_select):
     _size = int(_parts[1].split("=")[1])
     _lr = float(_parts[2].split("=")[1])
 
-    # Gather the history entry for each model at this (pattern, size, lr)
     _runs = {
         h["Model"]: h
         for h in histories
-        if h["Pattern"] == _pat and h["Size"] == _size and h["LR"] == _lr
+        if h["Pattern"] == _pat
+        and h["Size"] == _size
+        and h["LR"] == _lr
+        # Again only for run 0
+        and h["Run"] == 0
     }
 
     fig_history, _axs = plt.subplots(1, 2, figsize=(12, 4))
@@ -557,14 +608,27 @@ def _(MODEL_COLORS, MODEL_TYPES, histories, plt, ui_history_select):
 def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
     _df = pd.DataFrame(results)
 
-    # Find the best accuracy per (pattern, size, model) across all learning rates
-    _best = (
-        _df.groupby(["Pattern", "Size"])[[f"{m}_raw" for m in MODEL_TYPES]]
-        .max()
-        .reset_index()
-    )
+    _labels = []
+    _means = {m: [] for m in MODEL_TYPES}
+    _stds = {m: [] for m in MODEL_TYPES}
 
-    _labels = [f"{row['Pattern']} – {row['Size']}" for _, row in _best.iterrows()]
+    _pairs = _df[["Pattern", "Size"]].drop_duplicates()
+
+    for _, _row in _pairs.iterrows():
+        _p = _row["Pattern"]
+        _s = _row["Size"]
+        _labels.append(f"{_p} – {_s}")
+
+        _subset = _df[(_df["Pattern"] == _p) & (_df["Size"] == _s)]
+
+        for _m in MODEL_TYPES:
+            # which LR had the best mean for this model?
+            _best_idx = _subset[f"{_m}_mean"].idxmax()
+            _best_row = _subset.loc[_best_idx]
+
+            _means[_m].append(_best_row[f"{_m}_mean"])
+            _stds[_m].append(_best_row[f"{_m}_std"])
+
     _n = len(_labels)
     _x = np.arange(_n)
     _n_models = len(MODEL_TYPES)
@@ -573,11 +637,12 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
     fig_bars, _ax = plt.subplots(figsize=(max(8, _n * 1.4), 5))
 
     for _i, _model in enumerate(MODEL_TYPES):
-        _accs = [row[f"{_model}_raw"] for _, row in _best.iterrows()]
         _offset = (_i - _n_models / 2 + 0.5) * _width
         _bars = _ax.bar(
             _x + _offset,
-            _accs,
+            _means[_model],
+            yerr=_stds[_model],
+            capsize=3,
             width=_width,
             label=_model.upper(),
             color=MODEL_COLORS[_model],
@@ -585,11 +650,10 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
             linewidth=0.5,
         )
 
-        # Label each bar with its accuracy value
-        for _rect, _acc in zip(_bars, _accs):
+        for _rect, _acc in zip(_bars, _means[_model]):
             _ax.text(
                 _rect.get_x() + _rect.get_width() / 2,
-                _rect.get_height() + 0.005,
+                _rect.get_height() + 0.02,
                 f"{_acc:.0%}",
                 ha="center",
                 va="bottom",
@@ -599,9 +663,11 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
 
     _ax.set_xticks(_x)
     _ax.set_xticklabels(_labels, rotation=30, ha="right", fontsize=9)
-    _ax.set_ylabel("Best Val Accuracy (across all LRs)")
-    _ax.set_ylim(0, 1.12)
-    _ax.set_title("Best model accuracy per dataset variant & size")
+    _ax.set_ylabel("Best Mean Val Acc. ± Std")
+    _ax.set_ylim(0, 1.15)
+    _ax.set_title(
+        "Best model accuracy per dataset variant & size (with standard deviation)"
+    )
     _ax.legend(title="Model")
     _ax.grid(axis="y", color="lightgray", linewidth=0.5)
     _ax.spines[["top", "right"]].set_visible(False)
@@ -614,12 +680,12 @@ def _(MODEL_TYPES, mo, pd, results):
     _df = pd.DataFrame(results)
     _best_rows = []
 
-    # Per pattern, per model, save the best performing LR & corresponding accuracy
+    # Per pattern, per model, save the best performing LR based on the mean of accuracy
     for _pat in _df["Pattern"].unique():
         for _model in MODEL_TYPES:
             _best = (
                 _df[_df["Pattern"] == _pat]
-                .sort_values(f"{_model}_raw", ascending=False)
+                .sort_values(f"{_model}_mean", ascending=False)
                 .iloc[0]
             )
 
@@ -628,13 +694,13 @@ def _(MODEL_TYPES, mo, pd, results):
                     "Pattern": _pat,
                     "Model": _model.upper(),
                     "Best LR": _best["LR"],
-                    "Best Acc": f"{_best[f'{_model}_raw']:.2%}",
+                    "Best Mean ± Std": f"{_best[f'{_model}_mean']:.2%} ±{_best[f'{_model}_std']:.2%}",
                 }
             )
 
     mo.vstack(
         [
-            mo.md("### Learning Rate results per Model & Pattern"),
+            mo.md("### Best Learning Rate results per Model & Pattern"),
             mo.ui.table(_best_rows, selection=None),
         ]
     )
@@ -774,10 +840,10 @@ def _(plt, translate_cnn_dataset):
         _, _axes_gaf = plt.subplots(1, 2, figsize=(12, 12))
 
         _axes_gaf[0].imshow(class_0[0][0], cmap="viridis", origin="lower")
-        _axes_gaf[0].set_title("MTF of Class 0")
+        _axes_gaf[0].set_title("GAF of Class 0")
 
         _axes_gaf[1].imshow(class_1[0][0], cmap="viridis", origin="lower")
-        _axes_gaf[1].set_title("MTF of Class 1")
+        _axes_gaf[1].set_title("GAF of Class 1")
 
         plt.show()
 
@@ -889,6 +955,7 @@ def _(
                         _model,
                         _lr,
                         rnn_scaled_epochs,
+                        seed=42,  # Default seed for RNN run, could easily wrap in loop here too if wanted!
                     )
 
                     rnn_histories.append(

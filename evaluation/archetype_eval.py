@@ -8,7 +8,6 @@ from pathlib import Path
 import lightning.pytorch as pl
 import pandas as pd
 import torch
-from data_generation.gcn_gen import generate_gcn_dataset
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
 from torch.utils.data import DataLoader, Dataset, random_split
@@ -16,15 +15,15 @@ from torch_geometric.loader import DataLoader as PyGDataLoader
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
-from data_generation.gnn_gen import generate_gnn_dataset
+from data_generation.gcn_gen import generate_gcn_dataset
 from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from models.cnn import CNN
-from models.gnn import GNN
+from models.gcn import GCN
 from models.kan import KAN
 from models.mlp import MLP
 from translation.to_cnn import translate_cnn_dataset
-from translation.to_gnn import translate_gnn_dataset
+from translation.to_gcn import translate_gcn_dataset
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
 

@@ -23,6 +23,7 @@ from models.cnn import CNN
 from models.gcn import GCN
 from models.kan import KAN
 from models.mlp import MLP
+from models.rnn import RNN
 from models.transformer import Transformer
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gcn import translate_gcn_dataset
@@ -288,27 +289,15 @@ def _build_model(
             weight_decay=config.training.weight_decay,
             grid_size=hyperparams.grid_size,
             spline_order=hyperparams.spline_order,
-            task_type=task_type,
+            # TODO: add task_type=task_type and configure classification support in KAN model if needed
         )
+        
     if model_name == "rnn":
-        from models.rnn import RNN
-
+        hyperparams = config.rnn.sweep[target_params]
         return RNN(
             input_dim=config.data.input_dim,
-            hidden_dim=config.rnn.hidden_dim,
-            num_layers=config.rnn.num_layers,
-            dropout=config.rnn.dropout,
-            learning_rate=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-            task_type=task_type,
-        )
-    if model_name == "rnn":
-        from models.rnn import RNN
-
-        return RNN(
-            input_dim=config.data.input_dim,
-            hidden_dim=config.rnn.hidden_dim,
-            num_layers=config.rnn.num_layers,
+            hidden_dim=hyperparams.hidden_dim,
+            num_layers=hyperparams.num_layers,
             dropout=config.rnn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,

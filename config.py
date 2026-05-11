@@ -51,7 +51,7 @@ class RNNConfig:
     dropout: float = 0.1
     sweep: dict[int, RNNHyperparams] = field(
         default_factory=lambda: {
-            10_000: RNNHyperparams(hidden_dim=64, num_layers=1),
+            20_000: RNNHyperparams(hidden_dim=64, num_layers=1),
         }
     )
 
@@ -122,7 +122,7 @@ class KANConfig:
 @dataclass
 class CNNHyperparams:
     # NOTE: This is a placeholder.
-    hidden_dim: int = 64
+    hidden_dims: int = 64
 
 
 @dataclass
@@ -147,7 +147,6 @@ class ProjectConfig:
     gcn: GCNConfig = field(default_factory=GCNConfig)
     kan: KANConfig = field(default_factory=KANConfig)
     cnn: CNNConfig = field(default_factory=CNNConfig)
-    rnn: RNNConfig = field(default_factory=RNNConfig)
 
     @property
     def parameter_targets(self) -> list[int]:

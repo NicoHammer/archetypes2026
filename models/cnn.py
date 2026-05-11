@@ -19,7 +19,7 @@ class CNN(ArchetypeModel):
 
         # Use approach from https://www.deeplearningbook.org/contents/convnets.html
         # Just simple 3x3 receptive field, then put information into channels
-        # Increase channels per layer to capture more complex patterns, following the doubling rule from Geron ("double the number of feature maps")
+        # Following the rule: increase channels per layer to capture more complex patterns, following the doubling rule from Geron ("double the number of feature maps per layer")
 
         # To scale parameters up/down, channels can be reduced
         self.features = nn.Sequential(

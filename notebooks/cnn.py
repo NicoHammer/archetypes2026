@@ -60,7 +60,7 @@ def _(config, generate_cnn_dataset, np, plt, ui_noise):
             brightness=10.0,
             seed=700,
         )
-    
+
         side = int(np.sqrt(config.data.input_dim))
         fig, axs = plt.subplots(1, 2, figsize=(6, 3))
         for ax, (cls_id, cmap) in zip(axs, [(0, "Blues"), (1, "Oranges")]):
@@ -308,6 +308,10 @@ def _(CNN, MLP, RNN, config):
         if model_type == "cnn":
             return CNN(
                 learning_rate=lr, weight_decay=1e-5, in_channels=1, num_classes=1
+            )
+        if model_type == "cnn_wang":
+            return CNN(
+                learning_rate=lr, weight_decay=1e-5, in_channels=2, num_classes=1
             )
         if model_type == "rnn":
             return RNN(
@@ -625,7 +629,6 @@ def _(MODEL_TYPES, mo, pd, results):
                     "Model": _model.upper(),
                     "Best LR": _best["LR"],
                     "Best Acc": f"{_best[f'{_model}_raw']:.2%}",
-
                 }
             )
 
@@ -669,6 +672,7 @@ def _(mo):
 @app.cell
 def _(np):
     from pyts.image import GramianAngularField, MarkovTransitionField, RecurrencePlot
+
     from data_generation.rnn_gen import generate_rnn_dataset
 
     # Dataset initialization
@@ -696,13 +700,13 @@ def _(X_gaf, X_mtf, X_rp, plt):
     fig, axes = plt.subplots(1, 3, figsize=(12, 5))
 
     # Plot a Class 0 (below threshold)
-    axes[0].imshow(X_gaf[0], cmap='viridis', origin='lower')
+    axes[0].imshow(X_gaf[0], cmap="viridis", origin="lower")
     axes[0].set_title("GAF")
 
-    axes[1].imshow(X_mtf[0], cmap='viridis', origin='lower')
+    axes[1].imshow(X_mtf[0], cmap="viridis", origin="lower")
     axes[1].set_title("MTF")
 
-    axes[2].imshow(X_rp[0], cmap='viridis', origin='lower')
+    axes[2].imshow(X_rp[0], cmap="viridis", origin="lower")
     axes[2].set_title("RP")
 
     plt.show()
@@ -710,29 +714,218 @@ def _(X_gaf, X_mtf, X_rp, plt):
 
 
 @app.cell
-def _(generate_rnn_dataset, plt, translate_cnn_dataset):
-    real_dataset = generate_rnn_dataset(num_samples=256, save_path="data/rnn_test_raw.pt")
+def _(generate_rnn_dataset):
+    generate_rnn_dataset(num_samples=10, save_path="data/rnn_test_raw.pt")
+    return
 
-    samples = translate_cnn_dataset("data/rnn_test_raw.pt", "data/rnn_converted.pt")
 
-    class_0, class_1 = [], []
-    for x, y in samples:
-        if y == 0:
-            class_0.append(x)
-        else:
-            class_1.append(x)
+@app.cell
+def _(plt, translate_cnn_dataset):
+    def showGaf():
+        rnn_dataset_translated = translate_cnn_dataset(
+            "data/rnn_test_raw.pt", "data/rnn_converted_hatami.pt", seqMode="hatami"
+        )
+        class_0, class_1 = [], []
+        for x, y in rnn_dataset_translated:
+            if y == 0:
+                class_0.append(x)
+            else:
+                class_1.append(x)
 
-    test_figure, axes_test = plt.subplots(1, 2, figsize=(12, 12))
+        _, _axes_gaf = plt.subplots(1, 2, figsize=(12, 12))
 
-    # Plot a Class 0 (below threshold)
-    axes_test[0].imshow(class_0[0].squeeze(), cmap='viridis', origin='lower')
-    axes_test[0].set_title("GAF of Class 0")
+        # Plot a Class 0 (below threshold)
+        _axes_gaf[0].imshow(class_0[0].squeeze(), cmap="viridis", origin="lower")
+        _axes_gaf[0].set_title("GAF of Class 0")
 
-    axes_test[1].imshow(class_1[0].squeeze(), cmap='viridis', origin='lower')
-    axes_test[1].set_title("GAF of Class 1")
+        _axes_gaf[1].imshow(class_1[0].squeeze(), cmap="viridis", origin="lower")
+        _axes_gaf[1].set_title("GAF of Class 1")
 
-    plt.show()
+        plt.show()
 
+    showGaf()
+    return
+
+
+@app.cell
+def _(plt, translate_cnn_dataset):
+    def showWang():
+        rnn_dataset_translated = translate_cnn_dataset(
+            "data/rnn_test_raw.pt", "data/rnn_converted_wang.pt", seqMode="wang"
+        )
+
+        class_0, class_1 = [], []
+        for x, y in rnn_dataset_translated:
+            if y == 0:
+                class_0.append(x)
+            else:
+                class_1.append(x)
+
+        _, _axes_mtf = plt.subplots(1, 2, figsize=(12, 12))
+
+        _axes_mtf[0].imshow(class_0[0][1], cmap="viridis", origin="lower")
+        _axes_mtf[0].set_title("MTF of Class 0")
+
+        _axes_mtf[1].imshow(class_1[0][1], cmap="viridis", origin="lower")
+        _axes_mtf[1].set_title("MTF of Class 1")
+
+        plt.show()
+
+        _, _axes_gaf = plt.subplots(1, 2, figsize=(12, 12))
+
+        _axes_gaf[0].imshow(class_0[0][0], cmap="viridis", origin="lower")
+        _axes_gaf[0].set_title("MTF of Class 0")
+
+        _axes_gaf[1].imshow(class_1[0][0], cmap="viridis", origin="lower")
+        _axes_gaf[1].set_title("MTF of Class 1")
+
+        plt.show()
+
+    showWang()
+    return
+
+
+@app.cell
+def _(mo):
+    rnn_ui_samples = mo.ui.multiselect(
+        options=["128", "256", "512", "1024", "2048"],
+        value=["256", "512"],
+        label="Dataset Sizes (Sweep)",
+    )
+    rnn_ui_epochs = mo.ui.slider(
+        start=1, stop=100, step=1, value=20, label="Training Epochs"
+    )
+    rnn_ui_lr_values = mo.ui.multiselect(
+        options=["0.0001", "0.001", "0.01", "0.1"],
+        value=["0.001", "0.01"],
+        label="Learning Rates to Sweep",
+    )
+    rnn_ui_run = mo.ui.run_button(label="Run RNN to CNN Experiment")
+
+    mo.vstack(
+        [
+            mo.md("### Global Experiment Controls"),
+            rnn_ui_samples,
+            rnn_ui_epochs,
+            rnn_ui_lr_values,
+            rnn_ui_run,
+        ]
+    )
+    return rnn_ui_epochs, rnn_ui_lr_values, rnn_ui_run, rnn_ui_samples
+
+
+@app.cell
+def _(
+    generate_rnn_dataset,
+    mo,
+    rnn_ui_epochs,
+    rnn_ui_lr_values,
+    rnn_ui_run,
+    rnn_ui_samples,
+    train_and_evaluate,
+    translate_cnn_dataset,
+    translate_rnn_dataset,
+    ui_noise,
+):
+    mo.stop(not rnn_ui_run.value, mo.md("Click 'Run Experiment' to start training."))
+    mo.stop(not rnn_ui_samples.value, mo.md("Please select at least one dataset size."))
+    mo.stop(
+        not rnn_ui_lr_values.value, mo.md("Please select at least one learning rate.")
+    )
+
+    rnn_MODEL_TYPES = ["cnn_wang", "rnn"]
+    rnn_MODEL_COLORS = {"cnn_wang": "steelblue", "rnn": "goldenrod"}
+
+    rnn_sweep_sizes = [int(s) for s in rnn_ui_samples.value]
+    rnn_learning_rates = [float(lr) for lr in rnn_ui_lr_values.value]
+    rnn_val_size = 512
+    rnn_max_size = max(rnn_sweep_sizes)
+
+    rnn_results = []
+    rnn_histories = []
+
+    def rnn_prepare_dataset_rnn(num_samples, seed, tag):
+        raw_path = f"data/rnn_experiment_{tag}_raw.pt"
+
+        generate_rnn_dataset(
+            num_samples=num_samples,
+            save_path=raw_path,
+            seed=seed,
+        )
+
+        return {
+            "cnn_wang": translate_cnn_dataset(
+                raw_path, raw_path.replace("_raw", "_cnn"), seqMode="wang"
+            ),
+            "rnn": translate_rnn_dataset(raw_path, raw_path.replace("_raw", "_rnn")),
+        }
+
+    rnn_total_steps = (
+        len(rnn_sweep_sizes) * len(rnn_learning_rates) * len(rnn_MODEL_TYPES)
+    )
+
+    with mo.status.progress_bar(
+        total=rnn_total_steps, title="Running RNN Sweeps"
+    ) as _bar:
+        rnn_val_sets = rnn_prepare_dataset_rnn(rnn_val_size, seed=999, tag="test")
+
+        for _size in rnn_sweep_sizes:
+            rnn_train_sets = rnn_prepare_dataset_rnn(_size, seed=42, tag=str(_size))
+            rnn_scaled_epochs = max(
+                1, int(rnn_ui_epochs.value * (rnn_max_size / _size))
+            )
+
+            for _lr in rnn_learning_rates:
+                rnn_row = {"Size": _size, "LR": _lr}
+
+                for _model in rnn_MODEL_TYPES:
+                    _bar.update(
+                        increment=1,
+                        subtitle=f" size={_size} | {_model} | lr={_lr}",
+                    )
+                    rnn_hist = train_and_evaluate(
+                        rnn_train_sets[_model],
+                        rnn_val_sets[_model],
+                        _model,
+                        _lr,
+                        rnn_scaled_epochs,
+                    )
+
+                    rnn_histories.append(
+                        {
+                            "Pattern": "RNN_Task",
+                            "Size": _size,
+                            "LR": _lr,
+                            "Model": _model,
+                            **rnn_hist,
+                        }
+                    )
+
+                    rnn_final_acc = (
+                        rnn_hist["val_acc"][-1] if rnn_hist["val_acc"] else 0.0
+                    )
+                    rnn_row[f"{_model.upper()} Acc"] = f"{rnn_final_acc:.2%}"
+                    rnn_row[f"{_model}_raw"] = rnn_final_acc
+
+                rnn_results.append(rnn_row)
+
+    rnn_table = mo.ui.table(rnn_results, selection=None)
+    rnn_setup = mo.ui.table(
+        {
+            "sweep_sizes": rnn_sweep_sizes,
+            "learning_rates": rnn_learning_rates,
+            "val_size": rnn_val_size,
+            "epochs": rnn_ui_epochs.value,
+            "feature_noise": ui_noise.value,
+        },
+        selection=None,
+    )
+    return (rnn_table,)
+
+
+@app.cell
+def _(rnn_table):
+    rnn_table
     return
 
 

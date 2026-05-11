@@ -291,7 +291,7 @@ def _build_model(
             spline_order=hyperparams.spline_order,
             # TODO: add task_type=task_type and configure classification support in KAN model if needed
         )
-        
+
     if model_name == "rnn":
         hyperparams = config.rnn.sweep[target_params]
         return RNN(

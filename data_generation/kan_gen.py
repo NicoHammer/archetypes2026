@@ -13,13 +13,13 @@ class KANDataset(Dataset):
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         seed: int = 42,
         x_dim: int | None = None,
         y_dim: int | None = None,
         result_dim: int | None = None,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.seed = seed
         self.total_dim = config.data.input_dim
         self.y_dim = 1 if y_dim is None else y_dim
@@ -71,7 +71,6 @@ class KANDataset(Dataset):
 
 
 def generate_kan_dataset(
-    num_samples: int,
     save_path: str | Path,
     seed: int = 42,
     x_dim: int | None = None,
@@ -80,16 +79,15 @@ def generate_kan_dataset(
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a balanced KAN dataset for equation-answer classification."""
     dataset = KANDataset(
-        size=num_samples,
         seed=seed,
         x_dim=x_dim,
         y_dim=y_dim,
         result_dim=result_dim,
     )
-    samples = [dataset[i] for i in range(num_samples)]
+    samples = [dataset[i] for i in range(dataset.size)]
 
     generator = torch.Generator().manual_seed(seed)
-    order = torch.randperm(num_samples, generator=generator).tolist()
+    order = torch.randperm(dataset.size, generator=generator).tolist()
     shuffled_samples = [samples[i] for i in order]
 
     output_path = Path(save_path)
@@ -100,6 +98,5 @@ def generate_kan_dataset(
 
 if __name__ == "__main__":
     generate_kan_dataset(
-        num_samples=1024,
         save_path=Path("data") / "kan_raw.pt",
     )

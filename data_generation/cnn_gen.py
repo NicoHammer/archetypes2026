@@ -14,13 +14,13 @@ class CNNDataset(Dataset[RawCNNSample]):
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         n: int | None = None,
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.n = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
@@ -60,7 +60,6 @@ class CNNDataset(Dataset[RawCNNSample]):
 
 
 def generate_cnn_dataset(
-    num_samples: int,
     save_path: str | Path,
     n: int | None = None,
     noise_std: float = 0.15,
@@ -69,9 +68,9 @@ def generate_cnn_dataset(
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
     dataset = CNNDataset(
-        size=num_samples, n=n, noise_std=noise_std, seed=seed, brightness=brightness
+        n=n, noise_std=noise_std, seed=seed, brightness=brightness
     )
-    samples: list[RawCNNSample] = [dataset[i] for i in range(num_samples)]
+    samples: list[RawCNNSample] = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +80,5 @@ def generate_cnn_dataset(
 
 if __name__ == "__main__":
     generate_cnn_dataset(
-        num_samples=1024,
         save_path=Path("data") / "cnn_raw.pt",
     )

@@ -8,24 +8,24 @@ from pathlib import Path
 import lightning.pytorch as pl
 import pandas as pd
 import torch
-from data_generation.gcn_gen import generate_gcn_dataset
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
-from models.gcn import GCN
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
-from translation.to_gcn import translate_gcn_dataset
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
+from data_generation.gcn_gen import generate_gcn_dataset
 from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from data_generation.transformer_gen import generate_transformer_dataset
 from models.cnn import CNN
+from models.gcn import GCN
 from models.kan import KAN
 from models.mlp import MLP
 from models.transformer import Transformer
 from translation.to_cnn import translate_cnn_dataset
+from translation.to_gcn import translate_gcn_dataset
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
 from translation.to_transformer import translate_transformer_dataset
@@ -117,37 +117,30 @@ class ArchetypeDataModule(pl.LightningDataModule):
 
         generator = torch.Generator().manual_seed(self.seed)
 
-        if config.data.split_strategy == "standard":
-            train_size = max(1, int(dataset_len * config.data.train_split))
-            val_size = max(1, int(dataset_len * config.data.val_split))
+        train_size = max(1, int(dataset_len * config.data.train_split))
+        val_size = max(1, int(dataset_len * config.data.val_split))
+        remaining = dataset_len - train_size - val_size
+
+        if remaining <= 0:
+            deficit = 1 - remaining
+            trim_train = min(deficit, max(0, train_size - 1))
+            train_size -= trim_train
+            deficit -= trim_train
+            if deficit > 0:
+                trim_val = min(deficit, max(0, val_size - 1))
+                val_size -= trim_val
+                deficit -= trim_val
+            if deficit > 0:
+                raise ValueError(
+                    "Dataset split configuration leaves no room for test set. "
+                    "Increase dataset size or adjust train/val split."
+                )
             remaining = dataset_len - train_size - val_size
 
-            if remaining <= 0:
-                deficit = 1 - remaining
-                trim_train = min(deficit, max(0, train_size - 1))
-                train_size -= trim_train
-                deficit -= trim_train
-                if deficit > 0:
-                    trim_val = min(deficit, max(0, val_size - 1))
-                    val_size -= trim_val
-                    deficit -= trim_val
-                if deficit > 0:
-                    raise ValueError(
-                        "Dataset split configuration leaves no room for test set. "
-                        "Increase dataset size or adjust train/val split."
-                    )
-                remaining = dataset_len - train_size - val_size
-
-            test_size = remaining
-            self.train_ds, self.val_ds, self.test_ds = random_split(
-                dataset, [train_size, val_size, test_size], generator=generator
-            )
-            return
-
-        if config.data.split_strategy == "cross_validation":
-            raise NotImplementedError("K-Fold cross validation logic not yet written.")
-
-        raise ValueError(f"Unknown split strategy: {config.data.split_strategy}")
+        test_size = remaining
+        self.train_ds, self.val_ds, self.test_ds = random_split(
+            dataset, [train_size, val_size, test_size], generator=generator
+        )
 
     def train_dataloader(self) -> DataLoader:
         if self.train_ds is None:
@@ -208,6 +201,7 @@ class ArchetypeDataModule(pl.LightningDataModule):
 class EvalResult:
     model: str
     archetype: str
+    target_params: int
     status: str
     test_loss: float | None = None
     test_metric: float | None = None
@@ -234,23 +228,14 @@ def _get_trainer_callbacks() -> list[pl.Callback]:
     ]
 
 
-def _count_parameters(model: pl.LightningModule) -> int:
-    return sum(p.numel() for p in model.parameters() if p.requires_grad)
-
-
-def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
+def _build_model(
+    model_name: str, task_type: str, target_params: int
+) -> pl.LightningModule:
     if model_name == "mlp":
-        num_hidden_layers = len(config.mlp.hidden_dims)
-
-        if num_hidden_layers > config.budget.max_layers:
-            raise ValueError(
-                f"MLP configured with {num_hidden_layers} hidden layers, "
-                f"which exceeds the global budget of {config.budget.max_layers}!"
-            )
-
+        hyperparams = config.mlp.sweep[target_params]
         return MLP(
             input_dim=config.data.input_dim,
-            hidden_dims=config.mlp.hidden_dims,
+            hidden_dims=hyperparams.hidden_dims,
             dropout=config.mlp.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
@@ -258,18 +243,14 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
         )
 
     if model_name == "transformer":
-        if config.transformer.n_layers > config.budget.max_layers:
-            raise ValueError(
-                f"Transformer configured with {config.transformer.n_layers} layers, "
-                f"which exceeds the global budget of {config.budget.max_layers}!"
-            )
+        hyperparams = config.transformer.sweep[target_params]
         return Transformer(
             input_dim=config.data.input_dim,
             n_tokens=config.transformer.n_tokens,
-            d_model=config.transformer.d_model,
-            n_heads=config.transformer.n_heads,
-            n_layers=config.transformer.n_layers,
-            dim_feedforward=config.transformer.dim_feedforward,
+            d_model=hyperparams.d_model,
+            n_heads=hyperparams.n_heads,
+            n_layers=hyperparams.n_layers,
+            dim_feedforward=hyperparams.dim_feedforward,
             dropout=config.transformer.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
@@ -278,24 +259,17 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
     if model_name == "cnn":
         return CNN(
             in_channels=1,
-            dropout=config.mlp.dropout,
+            dropout=config.cnn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
         )
 
     if model_name == "gcn":
-        num_hidden_layers = len(config.gcn.hidden_dims)
-
-        if num_hidden_layers > config.budget.max_layers:
-            raise ValueError(
-                f"GCN configured with {num_hidden_layers} hidden layers, "
-                f"which exceeds the global budget of {config.budget.max_layers}!"
-            )
-
+        hyperparams = config.gcn.sweep[target_params]
         return GCN(
             node_dim=config.data.input_dim,
-            hidden_dims=config.gcn.hidden_dims,
+            hidden_dims=hyperparams.hidden_dims,
             dropout=config.gcn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
@@ -303,14 +277,14 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
         )
 
     if model_name == "kan":
+        hyperparams = config.kan.sweep[target_params]
         return KAN(
             input_dim=config.data.input_dim,
-            hidden_dims=config.kan.hidden_dims,
+            hidden_dims=hyperparams.hidden_dims,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
-            grid_size=config.kan.grid_size,
-            spline_order=config.kan.spline_order,
-            task_type=task_type,
+            grid_size=hyperparams.grid_size,
+            spline_order=hyperparams.spline_order,
         )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
@@ -319,7 +293,6 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
 def _ensure_translated_dataset(
     model_name: str,
     archetype: str,
-    num_samples: int,
     force_regenerate: bool,
 ) -> Path:
     data_dir = Path("data")
@@ -329,26 +302,19 @@ def _ensure_translated_dataset(
     if archetype == "mlp_example":
         raw_path = data_dir / "mlp_example_raw.pt"
         if force_regenerate or not raw_path.exists():
-            generate_mlp_example_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
-            )
+            generate_mlp_example_dataset(save_path=raw_path, n=config.data.input_dim)
     elif archetype == "relational":
         raw_path = data_dir / "relational_raw.pt"
         if force_regenerate or not raw_path.exists():
-            generate_gcn_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
-            )
+            generate_gcn_dataset(save_path=raw_path, n=config.data.input_dim)
     elif archetype == "spatial":
         raw_path = data_dir / "spatial_raw.pt"
         if force_regenerate or not raw_path.exists():
-            generate_cnn_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
-            )
+            generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim)
     # TODO: Runan - support for multi dim KAN
     elif archetype == "mathematical":
         raw_path = data_dir / "kan_raw.pt"
         generate_kan_dataset(
-            num_samples=num_samples,
             save_path=raw_path,
             x_dim=config.kan.x_dim,
             y_dim=config.kan.y_dim,
@@ -357,9 +323,7 @@ def _ensure_translated_dataset(
     elif archetype == "transformer":
         raw_path = data_dir / "transformer_raw.pt"
         if force_regenerate or not raw_path.exists():
-            generate_transformer_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
-            )
+            generate_transformer_dataset(save_path=raw_path, n=config.data.input_dim)
     else:
         raise NotImplementedError(
             f"Generation for archetype '{archetype}' is not implemented yet."
@@ -394,9 +358,9 @@ def _ensure_translated_dataset(
 def evaluate_pair(
     model_name: str,
     archetype: str,
+    target_params: int,
     epochs: int,
     batch_size: int,
-    num_samples: int,
     seed: int,
     force_regenerate: bool,
     accelerator: str = "auto",
@@ -405,14 +369,24 @@ def evaluate_pair(
         return EvalResult(
             model=model_name,
             archetype=archetype,
+            target_params=target_params,
             status="skipped",
             note="Skeleton placeholder: model/archetype support not implemented yet.",
+        )
+
+    model_config = getattr(config, model_name, None)
+    if model_config and target_params not in model_config.sweep:
+        return EvalResult(
+            model=model_name,
+            archetype=archetype,
+            target_params=target_params,
+            status="skipped",
+            note=f"No hyperparameters defined for target {target_params}.",
         )
 
     translated_path = _ensure_translated_dataset(
         model_name=model_name,
         archetype=archetype,
-        num_samples=num_samples,
         force_regenerate=force_regenerate,
     )
     datamodule = ArchetypeDataModule(
@@ -423,18 +397,14 @@ def evaluate_pair(
     )
 
     task_type = "regression" if archetype == "mathematical" else "classification"
-    model = _build_model(model_name, task_type)
+    model = _build_model(model_name, task_type, target_params)
 
-    param_count = _count_parameters(model)
-    if param_count > config.budget.max_parameters:
-        raise ValueError(
-            f"Model {model_name} has {param_count} parameters, "
-            f"which exceeds the global budget of {config.budget.max_parameters}!"
-        )
-
-    logger = CSVLogger(save_dir="logs", name=f"{model_name}_{archetype}")
+    logger = CSVLogger(
+        save_dir="logs", name=f"{model_name}_{archetype}_{target_params}"
+    )
 
     trainer = pl.Trainer(
+        min_epochs=config.training.min_epochs,
         max_epochs=epochs,
         accelerator=accelerator,
         devices="auto",
@@ -458,6 +428,7 @@ def evaluate_pair(
     return EvalResult(
         model=model_name,
         archetype=archetype,
+        target_params=target_params,
         status="ok",
         test_loss=float(metrics.get("test_loss")) if "test_loss" in metrics else None,
         test_metric=float(metrics.get("test_metric"))
@@ -483,7 +454,7 @@ def _expand_choices(model_arg: str, archetype_arg: str) -> tuple[list[str], list
 def _print_summary(results: list[EvalResult]) -> None:
     print("\n=== Evaluation Summary ===")
     for result in results:
-        base = f"model={result.model:11} archetype={result.archetype:13} status={result.status:7}"
+        base = f"model={result.model:11} archetype={result.archetype:13} target_params={result.target_params:<7} status={result.status:7}"
         if result.status == "ok":
             print(
                 f"{base} test_loss={result.test_loss:.4f} test_metric={result.test_metric:.4f}"
@@ -508,10 +479,15 @@ def parse_args() -> argparse.Namespace:
         default="mlp_example",
         help="Choose a single archetype or 'all'.",
     )
+    parser.add_argument(
+        "--target-params",
+        type=int,
+        default=None,
+        help="Specify a single target parameter count. Defaults to running all sweeps.",
+    )
 
     parser.add_argument("--epochs", type=int, default=config.training.max_epochs)
     parser.add_argument("--batch-size", type=int, default=config.data.batch_size)
-    parser.add_argument("--num-samples", type=int, default=1024)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--force-regenerate",
@@ -534,21 +510,25 @@ def main() -> None:
     pl.seed_everything(args.seed, workers=True)
 
     models, archetypes = _expand_choices(args.model, args.archetype)
+    target_params_list = (
+        [args.target_params] if args.target_params else config.parameter_targets
+    )
 
     results: list[EvalResult] = []
     for model_name in models:
         for archetype in archetypes:
-            result = evaluate_pair(
-                model_name=model_name,
-                archetype=archetype,
-                epochs=args.epochs,
-                batch_size=args.batch_size,
-                num_samples=args.num_samples,
-                seed=args.seed,
-                force_regenerate=args.force_regenerate,
-                accelerator=args.accelerator,
-            )
-            results.append(result)
+            for target_params in target_params_list:
+                result = evaluate_pair(
+                    model_name=model_name,
+                    archetype=archetype,
+                    target_params=target_params,
+                    epochs=args.epochs,
+                    batch_size=args.batch_size,
+                    seed=args.seed,
+                    force_regenerate=args.force_regenerate,
+                    accelerator=args.accelerator,
+                )
+                results.append(result)
 
     _print_summary(results)
 

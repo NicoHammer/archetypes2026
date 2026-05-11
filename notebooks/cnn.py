@@ -13,13 +13,12 @@ def _():
     import marimo as mo
     import matplotlib.pyplot as plt
     import numpy as np
-    import torch
+    import pandas as pd
     from torch.utils.data import DataLoader
 
     repo_root = Path(__file__).resolve().parents[1]
-    repo_root_str = str(repo_root)
-    if repo_root_str not in sys.path:
-        sys.path.insert(0, repo_root_str)
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
 
     from config import config
     from data_generation.cnn_gen import CNNPattern, generate_cnn_dataset
@@ -41,6 +40,7 @@ def _():
         generate_cnn_dataset,
         mo,
         np,
+        pd,
         plt,
         translate_cnn_dataset,
         translate_mlp_example_dataset,
@@ -48,29 +48,19 @@ def _():
     )
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # CNN vs MLP: Spatial Pattern Recognition Experiment
-
-    This notebook compares the performance of a Convolutional Neural Network (CNN) and a Multi-Layer Perceptron (MLP) on four variations of spatial pattern recognition tasks.
-    """)
-    return
-
-
 @app.cell
 def _(config, generate_cnn_dataset, np, plt, ui_noise):
-    def plot_pattern_style(name, pattern, n=8, noise_std=0.0):
+    def visualize_pattern(name, pattern):
         samples = generate_cnn_dataset(
             num_samples=5,
             save_path="data/_viz_tmp.pt",
-            n=n,
-            noise_std=noise_std,
+            n=config.data.input_dim,
+            noise_std=ui_noise.value,
             pattern=pattern,
             brightness=10.0,
             seed=700,
         )
-        side = int(np.sqrt(n))
+        side = int(np.sqrt(config.data.input_dim))
         fig, axs = plt.subplots(1, 2, figsize=(6, 3))
         for ax, (cls_id, cmap) in zip(axs, [(0, "Blues"), (1, "Oranges")]):
             imgs = [s[0].view(side, side).numpy() for s in samples if s[1] == cls_id]
@@ -78,27 +68,35 @@ def _(config, generate_cnn_dataset, np, plt, ui_noise):
                 ax.imshow(imgs[0], cmap=cmap, interpolation="nearest")
             ax.axis("off")
         fig.suptitle(
-            f"Visualising {name} in an 8×8 image. Bright areas are the active lines.",
+            f"{name} in an 8×8 image. Bright areas are the active lines.",
             y=0.00,
             fontsize=8,
         )
         plt.tight_layout()
         return fig
 
-    def visualize_pattern(name, pattern):
-        return plot_pattern_style(
-            name, pattern, n=config.data.input_dim, noise_std=ui_noise.value
-        )
-
     return (visualize_pattern,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(f"""
+    mo.md(r"""
+    # CNN vs MLP vs RNN: Spatial Pattern Recognition Experiment
+
+    This notebook compares CNN, MLP, and RNN performance across different spatial
+    pattern recognition tasks, dataset sizes, and learning rates.
+
     ## 2. Pattern Visualization
 
+    The figures below visualise the various patterns used as classification tasks.
+    Each pattern produces two classes, shown side by side (blue = class 0, orange = class 1).
+
     ### Horizontal & Vertical lines
+
+    The most basic example that exploits translation invariance. The line can appear
+    anywhere within the 8×8 grid, testing whether a model can recognise the same
+    feature regardless of its position. CNNs are expected to excel here due to their
+    built-in spatial invariance through shared convolutional filters.
     """)
     return
 
@@ -109,10 +107,14 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Missing Blocks
+
+    Middle blocks of the line are randomly removed, preventing models from relying
+    on a continuous, unbroken streak of pixels. This forces models to recognise
+    the overall spatial orientation rather than a simple local pattern.
     """)
     return
 
@@ -127,8 +129,12 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Randomized
+
+    Each block of the line is randomly shifted by one position (up/down for horizontal,
+    left/right for vertical). This randomises the offset between blocks, making it
+    harder for sequential models like RNNs to detect a consistent step pattern.
     """)
     return
 
@@ -145,8 +151,12 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Missing & Randomized
+
+    Combines missing blocks and random positional shifts to maximise irregularity.
+    This is the hardest HV variant, designed to isolate whether a model can still
+    pick up on the dominant orientation despite significant structural noise.
     """)
     return
 
@@ -163,8 +173,14 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     ### Slanted Lines
+
+    When the 8×8 image is flattened to a 64-dimensional vector, a horizontal line
+    produces consecutive active pixels while a vertical line produces pixels spaced
+    ~8 apart. An RNN could potentially exploit these consistent offsets. Slanted lines
+    (diagonal up or diagonal down) equalise the inter-pixel spacing between the two
+    classes, removing that shortcut and making the task fairer across architectures.
     """)
     return
 
@@ -177,8 +193,11 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Missing Blocks
+
+    Same rationale as the HV variant: randomly dropping middle blocks scrambles the
+    offset regularity, preventing RNNs from detecting consistent step sizes.
     """)
     return
 
@@ -193,8 +212,11 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Randomized
+
+    Slanted lines with an additional random horizontal shift applied to each block.
+    This further decorrelates spatial position from class identity.
     """)
     return
 
@@ -211,8 +233,12 @@ def _(CNNPattern, mo, visualize_pattern):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""
+    mo.md(r"""
     #### Missing & Randomized
+
+    The hardest slanted variant: both blocks are dropped and positions are randomised.
+    Intended to stress-test whether any architecture can still extract the diagonal
+    orientation signal when the data is maximally irregular.
     """)
     return
 
@@ -246,7 +272,6 @@ def _(CNNPattern, mo):
     ui_epochs = mo.ui.slider(
         start=1, stop=100, step=1, value=20, label="Training Epochs"
     )
-    ui_lr = mo.ui.number(value=0.001, step=0.001, label="Learning Rate")
     ui_noise = mo.ui.slider(
         start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std)"
     )
@@ -254,6 +279,11 @@ def _(CNNPattern, mo):
         options=[p.name for p in CNNPattern],
         value=[CNNPattern.HV_LINES.name, CNNPattern.SLANTED.name],
         label="Patterns to Sweep",
+    )
+    ui_lr_values = mo.ui.multiselect(
+        options=["0.0001", "0.001", "0.01", "0.1"],
+        value=["0.001", "0.01"],
+        label="Learning Rates to Sweep",
     )
     ui_run = mo.ui.run_button(label="Run Experiment")
 
@@ -264,15 +294,15 @@ def _(CNNPattern, mo):
             ui_samples,
             ui_noise,
             ui_epochs,
-            ui_lr,
+            ui_lr_values,
             ui_run,
         ]
     )
-    return ui_epochs, ui_lr, ui_noise, ui_patterns, ui_run, ui_samples
+    return ui_epochs, ui_lr_values, ui_noise, ui_patterns, ui_run, ui_samples
 
 
 @app.cell
-def _(CNN, DataLoader, L, MLP, RNN, config):
+def _(CNN, MLP, RNN, config):
     def build_model(model_type, input_dim, lr):
         if model_type == "cnn":
             return CNN(
@@ -295,19 +325,28 @@ def _(CNN, DataLoader, L, MLP, RNN, config):
             dropout=config.mlp.dropout,
         )
 
-    def train_and_evaluate(
-        train_data, val_data, model_type, input_dim, epochs, lr, seed=42
-    ):
+    return (build_model,)
+
+
+@app.cell
+def _(DataLoader, L, build_model, config, pd):
+    def train_and_evaluate(train_data, val_data, model_type, lr, epochs, seed=42):
         L.seed_everything(seed, workers=True)
 
         train_loader = DataLoader(train_data, batch_size=32, shuffle=True)
         val_loader = DataLoader(val_data, batch_size=32, shuffle=False)
 
-        model = build_model(model_type, input_dim, lr)
+        model = build_model(model_type, config.data.input_dim, lr)
+        logger = L.pytorch.loggers.CSVLogger(
+            save_dir="logs", name=f"{model_type}_lr{lr}"
+        )
 
-        # CSVLogger writes loss/metrics to a CSV; no custom callback needed.
-        log_dir = f"logs/{model_type}"
-        logger = L.pytorch.loggers.CSVLogger(save_dir=log_dir, name=model_type)
+        early_stop = L.pytorch.callbacks.EarlyStopping(
+            monitor="val_metric",
+            patience=5,
+            mode="max",
+            verbose=False,
+        )
 
         trainer = L.Trainer(
             max_epochs=epochs,
@@ -318,16 +357,15 @@ def _(CNN, DataLoader, L, MLP, RNN, config):
             enable_model_summary=False,
             num_sanity_val_steps=0,
             logger=logger,
+            callbacks=[early_stop],
         )
         trainer.fit(model, train_loader, val_loader)
 
-        # Read the metrics back from the CSV the logger produced.
-        import pandas as pd
-
         metrics = pd.read_csv(f"{logger.log_dir}/metrics.csv")
-        loss = metrics["train_loss"].dropna().tolist()
-        val_acc = metrics["val_metric"].dropna().tolist()
-        return {"loss": loss, "val_acc": val_acc}
+        return {
+            "loss": metrics["train_loss"].dropna().tolist(),
+            "val_acc": metrics["val_metric"].dropna().tolist(),
+        }
 
     return (train_and_evaluate,)
 
@@ -341,7 +379,6 @@ def _(
     translate_rnn_dataset,
 ):
     def prepare_datasets(pattern, num_samples, noise_std, seed, tag):
-        """Generate raw data and return (cnn, mlp, rnn) dataset tuples."""
         raw = f"data/cnn_{pattern.name.lower()}_{tag}_raw.pt"
         generate_cnn_dataset(
             num_samples=num_samples,
@@ -351,10 +388,11 @@ def _(
             pattern=pattern,
             seed=seed,
         )
-        cnn = translate_cnn_dataset(raw, raw.replace("_raw", "_cnn"))
-        mlp = translate_mlp_example_dataset(raw, raw.replace("_raw", "_mlp"))
-        rnn = translate_rnn_dataset(raw, raw.replace("_raw", "_rnn"))
-        return cnn, mlp, rnn
+        return {
+            "cnn": translate_cnn_dataset(raw, raw.replace("_raw", "_cnn")),
+            "mlp": translate_mlp_example_dataset(raw, raw.replace("_raw", "_mlp")),
+            "rnn": translate_rnn_dataset(raw, raw.replace("_raw", "_rnn")),
+        }
 
     return (prepare_datasets,)
 
@@ -362,13 +400,12 @@ def _(
 @app.cell
 def _(
     CNNPattern,
-    config,
     mo,
-    plt,
+    pd,
     prepare_datasets,
     train_and_evaluate,
     ui_epochs,
-    ui_lr,
+    ui_lr_values,
     ui_noise,
     ui_patterns,
     ui_run,
@@ -377,218 +414,241 @@ def _(
     mo.stop(not ui_run.value, mo.md("Click 'Run Experiment' to start training."))
     mo.stop(not ui_patterns.value, mo.md("Please select at least one pattern."))
     mo.stop(not ui_samples.value, mo.md("Please select at least one dataset size."))
+    mo.stop(not ui_lr_values.value, mo.md("Please select at least one learning rate."))
 
     MODEL_TYPES = ["cnn", "mlp", "rnn"]
+    MODEL_COLORS = {"cnn": "steelblue", "mlp": "indianred", "rnn": "goldenrod"}
+
     sweep_sizes = [int(s) for s in ui_samples.value]
-    patterns = [CNNPattern[name] for name in ui_patterns.value]
+    learning_rates = [float(lr) for lr in ui_lr_values.value]
+    sweep_patterns = [CNNPattern[name] for name in ui_patterns.value]
     val_size = 512
     max_size = max(sweep_sizes)
 
-    results = []
-    histories = []
+    results = []  # one row per (pattern, size, lr) — used for the summary table
+    histories = []  # one row per (pattern, size, lr, model) — used for the history plot
 
-    total_runs = len(patterns) * len(sweep_sizes) * len(MODEL_TYPES)
-
-    with mo.status.progress_bar(total=total_runs, title="Running Sweeps") as _bar:
-        for _p in patterns:
-            val_sets = prepare_datasets(
-                _p, val_size, ui_noise.value, seed=999, tag="val"
-            )
-
-            for _s in sweep_sizes:
-                _bar.update(subtitle=f"Pattern: {_p.name}, Size: {_s}")
-                train_sets = prepare_datasets(
-                    _p, _s, ui_noise.value, seed=42, tag=str(_s)
-                )
-
-                scaled_epochs = max(1, int(ui_epochs.value * (max_size / _s)))
-
-                hists = {}
-                for model_type, train_data, val_data in zip(
-                    MODEL_TYPES, train_sets, val_sets
-                ):
-                    hists[model_type] = train_and_evaluate(
-                        train_data,
-                        val_data,
-                        model_type,
-                        config.data.input_dim,
-                        scaled_epochs,
-                        ui_lr.value,
-                    )
-                    _bar.update(increment=1)
-
-                results.append(
-                    {
-                        "Pattern": _p.name,
-                        "Size": _s,
-                        "CNN Acc": f"{hists['cnn']['val_acc'][-1]:.2%}",
-                        "MLP Acc": f"{hists['mlp']['val_acc'][-1]:.2%}",
-                        "RNN Acc": f"{hists['rnn']['val_acc'][-1]:.2%}",
-                        **{f"{m}_raw": hists[m]["val_acc"][-1] for m in MODEL_TYPES},
-                    }
-                )
-                histories.append({"Pattern": _p.name, "Size": _s, **hists})
-
-    # --- Accuracy vs dataset-size plot ---
-    fig_size, axs_size = plt.subplots(
-        1, len(patterns), figsize=(5 * len(patterns), 4), squeeze=False
+    total = (
+        len(sweep_patterns) * len(sweep_sizes) * len(learning_rates) * len(MODEL_TYPES)
     )
-    for _idx, _p in enumerate(patterns):
-        pr = [r for r in results if r["Pattern"] == _p.name]
-        ax = axs_size[0, _idx]
-        for _model, _color, marker in [
-            ("cnn", "steelblue", "o"),
-            ("mlp", "indianred", "s"),
-            ("rnn", "goldenrod", "^"),
-        ]:
-            ax.plot(
-                [r["Size"] for r in pr],
-                [r[f"{_model}_raw"] for r in pr],
-                marker=marker,
-                label=_model.upper(),
-                color=_color,
+
+    with mo.status.progress_bar(total=total, title="Running Sweeps") as _bar:
+        for _pattern in sweep_patterns:
+            val_sets = prepare_datasets(
+                _pattern, val_size, ui_noise.value, seed=999, tag="val"
             )
-        ax.set_title(f"{_p.name}\nAccuracy vs Size")
-        ax.set_xlabel("Dataset Size")
-        ax.set_ylabel("Accuracy")
-        ax.set_ylim(0, 1.05)
-        ax.legend()
-    plt.tight_layout()
+
+            for _size in sweep_sizes:
+                train_sets = prepare_datasets(
+                    _pattern, _size, ui_noise.value, seed=42, tag=str(_size)
+                )
+                # Scale epochs so each dataset size gets the same total number of gradient steps
+                scaled_epochs = max(1, int(ui_epochs.value * (max_size / _size)))
+
+                for _lr in learning_rates:
+                    row = {"Pattern": _pattern.name, "Size": _size, "LR": _lr}
+
+                    for _model in MODEL_TYPES:
+                        _bar.update(
+                            increment=1,
+                            subtitle=f"{_pattern.name} | size={_size} | {_model} | lr={_lr}",
+                        )
+                        hist = train_and_evaluate(
+                            train_sets[_model],
+                            val_sets[_model],
+                            _model,
+                            _lr,
+                            scaled_epochs,
+                        )
+                        histories.append(
+                            {
+                                "Pattern": _pattern.name,
+                                "Size": _size,
+                                "LR": _lr,
+                                "Model": _model,
+                                **hist,
+                            }
+                        )
+                        final_acc = hist["val_acc"][-1] if hist["val_acc"] else 0.0
+                        row[f"{_model.upper()} Acc"] = f"{final_acc:.2%}"
+                        row[f"{_model}_raw"] = final_acc
+
+                    results.append(row)
+
+    pd.DataFrame(results).to_csv("data/sweep_results.csv", index=False)
 
     table = mo.ui.table(results, selection=None)
     setup = mo.ui.table(
         {
-            "learning_rate": ui_lr.value,
             "sweep_sizes": sweep_sizes,
-            "patterns": patterns,
+            "learning_rates": learning_rates,
+            "patterns": [p.name for p in sweep_patterns],
             "val_size": val_size,
             "epochs": ui_epochs.value,
             "feature_noise": ui_noise.value,
         },
         selection=None,
     )
-    return fig_size, histories, results, setup, table
+    return MODEL_COLORS, MODEL_TYPES, histories, results, setup, table
 
 
 @app.cell
 def _(histories, mo):
-    options = [f"{h['Pattern']} (Size {h['Size']})" for h in histories]
+    # One dropdown option per (pattern, size, lr) — models are overlaid on the same plot
+    _options = sorted(
+        {f"{h['Pattern']} | size={h['Size']} | lr={h['LR']}" for h in histories}
+    )
     ui_history_select = mo.ui.dropdown(
-        options=options,
-        value=options[-1] if options else None,
-        label="Select History to Display",
+        options=_options,
+        value=_options[-1] if _options else None,
+        label="Select combination to inspect",
     )
     return (ui_history_select,)
 
 
 @app.cell
-def _(histories, plt, ui_history_select):
-    _sel = ui_history_select.value
-    _pname = _sel.split(" (Size ")[0]
-    _psize = int(_sel.split(" (Size ")[1][:-1])
-    h_data = next(
-        h for h in histories if h["Pattern"] == _pname and h["Size"] == _psize
-    )
+def _(MODEL_COLORS, MODEL_TYPES, histories, plt, ui_history_select):
+    _parts = ui_history_select.value.split(" | ")
+    _pat = _parts[0]
+    _size = int(_parts[1].split("=")[1])
+    _lr = float(_parts[2].split("=")[1])
 
-    fig_history, axs = plt.subplots(1, 2, figsize=(12, 4))
-    COLORS = {"cnn": "steelblue", "mlp": "indianred", "rnn": "goldenrod"}
+    # Gather the history entry for each model at this (pattern, size, lr)
+    _runs = {
+        h["Model"]: h
+        for h in histories
+        if h["Pattern"] == _pat and h["Size"] == _size and h["LR"] == _lr
+    }
 
-    for model, color in COLORS.items():
-        axs[0].plot(h_data[model]["loss"], label=f"{model.upper()} Loss", color=color)
-        axs[1].plot(
-            h_data[model]["val_acc"],
-            label=f"{model.upper()} Val Acc",
-            color=color,
-            linestyle="--",
+    fig_history, _axs = plt.subplots(1, 2, figsize=(12, 4))
+    _title = f"{_pat} | size={_size} | lr={_lr}"
+
+    for _model in MODEL_TYPES:
+        if _model not in _runs:
+            continue
+    
+        _color = MODEL_COLORS[_model]
+        _axs[0].plot(_runs[_model]["loss"], color=_color, label=_model.upper())
+        _axs[1].plot(
+            _runs[_model]["val_acc"], color=_color, label=_model.upper(), linestyle="--"
         )
 
-    axs[0].set_title(f"{_pname} – Loss (Size {_psize})")
-    axs[0].set_xlabel("Epoch")
-    axs[0].legend()
-    axs[1].set_title(f"{_pname} – Val Accuracy (Size {_psize})")
-    axs[1].set_xlabel("Epoch")
-    axs[1].set_ylim(0, 1.05)
-    axs[1].legend()
+    _axs[0].set_title(f"Train Loss — {_title}")
+    _axs[0].set_xlabel("Epoch")
+    _axs[0].legend()
 
-    fig_history
+    _axs[1].set_title(f"Val Accuracy — {_title}")
+    _axs[1].set_xlabel("Epoch")
+    _axs[1].set_ylim(0, 1.05)
+    _axs[1].legend()
+
+    plt.tight_layout()
     return (fig_history,)
 
 
 @app.cell
-def _(mo, np, plt, results):
-    import pandas as pd
+def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
+    _df = pd.DataFrame(results)
 
-    df = pd.DataFrame(results)
-    patterns_list = df["Pattern"].unique().tolist()
-    sizes_list = sorted(df["Size"].unique().tolist())
+    # Find the best accuracy per (pattern, size, model) across all learning rates
+    _best = (
+        _df.groupby(["Pattern", "Size"])[[f"{m}_raw" for m in MODEL_TYPES]]
+        .max()
+        .reset_index()
+    )
 
-    # Build a lookup dict so we avoid nested next() searches
-    lookup = {(r["Pattern"], r["Size"]): r for r in results}
+    _labels = [f"{row['Pattern']} – {row['Size']}" for _, row in _best.iterrows()]
+    _n = len(_labels)
+    _x = np.arange(_n)
+    _n_models = len(MODEL_TYPES)
+    _width = 0.8 / _n_models  # total bar group width = 0.8, split evenly
 
-    x_pos = np.arange(len(patterns_list))
-    n_sizes = len(sizes_list)
-    bar_width = 0.8 / n_sizes
+    fig_bars, _ax = plt.subplots(figsize=(max(8, _n * 1.4), 5))
 
-    fig_gap, ax_gap = plt.subplots(figsize=(max(10, len(patterns_list) * 1.5), 5))
-
-    for s_idx, s_val in enumerate(sizes_list):
-        gaps = [
-            (
-                lookup.get((_p, s_val), {}).get("cnn_raw", 0)
-                - lookup.get((_p, s_val), {}).get("mlp_raw", 0)
-            )
-            * 100
-            for _p in patterns_list
-        ]
-        offset = (s_idx - n_sizes / 2 + 0.5) * bar_width
-        bars = ax_gap.bar(
-            x_pos + offset,
-            gaps,
-            width=bar_width,
-            label=f"Size {s_val}",
-            color=plt.cm.tab10(s_idx),
+    for _i, _model in enumerate(MODEL_TYPES):
+        _accs = [row[f"{_model}_raw"] for _, row in _best.iterrows()]
+        _offset = (_i - _n_models / 2 + 0.5) * _width
+        _bars = _ax.bar(
+            _x + _offset,
+            _accs,
+            width=_width,
+            label=_model.upper(),
+            color=MODEL_COLORS[_model],
             edgecolor="white",
             linewidth=0.5,
         )
-        for rect, gap in zip(bars, gaps):
-            if gap > 0.5:
-                ax_gap.text(
-                    rect.get_x() + rect.get_width() / 2,
-                    rect.get_height() + 0.3,
-                    f"{gap:.1f}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7,
-                    color="#444",
-                )
+    
+        # Label each bar with its accuracy value
+        for _rect, _acc in zip(_bars, _accs):
+            _ax.text(
+                _rect.get_x() + _rect.get_width() / 2,
+                _rect.get_height() + 0.005,
+                f"{_acc:.0%}",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color="#333",
+            )
 
-    ax_gap.set_xticks(x_pos)
-    ax_gap.set_xticklabels(patterns_list, rotation=30, ha="right", fontsize=9)
-    ax_gap.set_ylabel("CNN − MLP accuracy gap (pp)")
-    ax_gap.set_ylim(0, ax_gap.get_ylim()[1] * 1.12)
-    ax_gap.set_title("CNN vs MLP accuracy gap by pattern and dataset size")
-    ax_gap.legend(title="Dataset size", fontsize=9)
-    ax_gap.grid(axis="y", color="lightgray", linewidth=0.5)
-    ax_gap.spines[["top", "right"]].set_visible(False)
-
+    _ax.set_xticks(_x)
+    _ax.set_xticklabels(_labels, rotation=30, ha="right", fontsize=9)
+    _ax.set_ylabel("Best Val Accuracy (across all LRs)")
+    _ax.set_ylim(0, 1.12)
+    _ax.set_title("Best model accuracy per dataset variant & size")
+    _ax.legend(title="Model")
+    _ax.grid(axis="y", color="lightgray", linewidth=0.5)
+    _ax.spines[["top", "right"]].set_visible(False)
     plt.tight_layout()
-    mo.center(fig_gap)
+    return (fig_bars,)
+
+
+@app.cell
+def _(MODEL_TYPES, mo, pd, results):
+    _df = pd.DataFrame(results)
+    _best_rows = []
+
+    # Per pattern, per model, save the best performing LR & corresponding accuracy
+    for _pat in _df["Pattern"].unique():
+        for _model in MODEL_TYPES:
+            _best = (
+                _df[_df["Pattern"] == _pat]
+                .sort_values(f"{_model}_raw", ascending=False)
+                .iloc[0]
+            )
+        
+            _best_rows.append(
+                {
+                    "Pattern": _pat,
+                    "Model": _model.upper(),
+                    "Best LR": _best["LR"],
+                    "Best Acc": f"{_best[f'{_model}_raw']:.2%}",
+                
+                }
+            )
+        
+    mo.vstack(
+        [
+            mo.md("### Learning Rate results per Model & Pattern"),
+            mo.ui.table(_best_rows, selection=None),
+        ]
+    )
     return
 
 
 @app.cell
-def _(fig_history, fig_size, mo, setup, table, ui_history_select):
+def _(fig_bars, fig_history, mo, setup, table, ui_history_select):
     mo.vstack(
         [
-            mo.md("### Training Histories"),
+            mo.md("### Training Histories (all models combined)"),
             ui_history_select,
             fig_history,
-            mo.md("### Dataset Size Sweep"),
-            fig_size,
+            mo.md("### Best Accuracy per Dataset Variant & Size"),
+            fig_bars,
             mo.md("### Detailed Results"),
             table,
-            mo.md("### Experimental set-up"),
+            mo.md("### Experimental Set-up"),
             setup,
+            mo.md("_Results saved to `data/sweep_results.csv`_"),
         ]
     )
     return

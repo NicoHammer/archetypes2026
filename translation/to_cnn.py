@@ -15,16 +15,20 @@ def _coerce_to_image_and_label(item: RawSample) -> CNNSample:
     """Extract and validate the input and label from a raw sample."""
     x: Any
     y: Any
+    label: Any = None
 
     if isinstance(item, dict):
+        print(item)
         x = item.get("x")
         y = item.get("y")
+        # CHECK if this works
+        label = item.get("label")
     elif isinstance(item, (list, tuple)):
         if len(item) < 2:
             raise ValueError(
                 f"Each sample must contain at least (x, y). Got length {len(item)}"
             )
-        x, y = item[0], item[1]
+        x, y, label = item[0], item[1], item[2]
     else:
         raise TypeError(f"Expected dict or Sequence, got {type(item)}")
 
@@ -37,6 +41,8 @@ def _coerce_to_image_and_label(item: RawSample) -> CNNSample:
         raise ValueError(
             f"Expected {config.data.input_dim} features per sample, got {x_tensor.numel()}."
         )
+
+    # TODO process label
 
     # Reshape 1D vector to an 8x8 image with 1 channel (1, 8, 8)
     x_image = x_tensor.view(1, 8, 8)

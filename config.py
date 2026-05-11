@@ -39,6 +39,24 @@ class MLPConfig:
 
 
 @dataclass
+class RNNHyperparams:
+    hidden_dim: int = 64
+    num_layers: int = 1
+
+
+@dataclass
+class RNNConfig:
+    """Tunable hyperparameters specifically for the RNN."""
+
+    dropout: float = 0.1
+    sweep: dict[int, RNNHyperparams] = field(
+        default_factory=lambda: {
+            10_000: RNNHyperparams(hidden_dim=64, num_layers=1),
+        }
+    )
+
+
+@dataclass
 class TransformerHyperparams:
     d_model: int = 32
     n_heads: int = 4
@@ -116,20 +134,6 @@ class CNNConfig:
 
 
 @dataclass
-class RNNHyperparams:
-    # NOTE: This is a placeholder.
-    hidden_dim: int = 64
-
-
-@dataclass
-class RNNConfig:
-    """Tunable hyperparameters specifically for the RNN."""
-
-    dropout: float = 0.1
-    sweep: dict[int, RNNHyperparams] = field(default_factory=dict)
-
-
-@dataclass
 class ProjectConfig:
     """The master configuration object."""
 
@@ -138,6 +142,7 @@ class ProjectConfig:
 
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
+    rnn: RNNConfig = field(default_factory=RNNConfig)
     transformer: TransformerConfig = field(default_factory=TransformerConfig)
     gcn: GCNConfig = field(default_factory=GCNConfig)
     kan: KANConfig = field(default_factory=KANConfig)

@@ -1,3 +1,4 @@
+from enum import Enum
 from pathlib import Path
 
 import torch
@@ -6,11 +7,30 @@ from torch.utils.data import Dataset
 from config import config
 from data_generation.label import Label
 
+
+class CNNPattern(Enum):
+    # (type, allow_missing, allow_randomized)
+    HV_LINES = ("hv", False, False)
+    HV_LINES_MISSING = ("hv", True, False)
+    HV_LINES_RANDOMIZED = ("hv", False, True)
+    HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
+
+    SLANTED = ("slanted", False, False)
+    SLANTED_MISSING = ("slanted", True, False)
+    SLANTED_RANDOMIZED = ("slanted", False, True)
+    SLANTED_MISSING_RANDOMIZED = ("slanted", True, True)
+
+    def __init__(self, type: str, allow_missing: bool, allow_randomized: bool):
+        self.type = type
+        self.allow_missing = allow_missing
+        self.allow_randomized = allow_randomized
+
+
 type RawCNNSample = tuple[torch.Tensor, int, Label]
 
 
 class CNNDataset(Dataset[RawCNNSample]):
-    """Procedural dataset for a simple CNN baseline classification task."""
+    """Procedural dataset for a CNN classification task with multiple pattern types."""
 
     def __init__(
         self,
@@ -19,44 +39,150 @@ class CNNDataset(Dataset[RawCNNSample]):
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
+        pattern: CNNPattern = CNNPattern.SLANTED_MISSING,
     ) -> None:
         self.size = size if size is not None else config.data.num_samples
         self.n = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
         self.brightness = brightness
+        self.pattern = pattern
 
     def __len__(self) -> int:
         return self.size
 
+    def _apply_missing_logic(
+        self,
+        coords: list[tuple[int, int]],
+        generator: torch.Generator,
+    ) -> list[tuple[int, int]]:
+        """Helper to randomly cut-out middle pixels"""
+        if not self.pattern.allow_missing or len(coords) < 4:
+            return coords
+
+        endpoints = [coords[0], coords[-1]]
+        middle_candidates = [coords[1], coords[2]]
+
+        # Keep 1 or 2 middle points (randomly)
+        num_middle = int(torch.randint(1, 3, (1,), generator=generator).item())
+        perm = torch.randperm(2, generator=generator)
+        chosen_middles = [middle_candidates[perm[i]] for i in range(num_middle)]
+
+        return endpoints + chosen_middles
+
+    def _apply_randomized_logic(
+        self,
+        coords: list[tuple[int, int]],
+        generator: torch.Generator,
+        y: int,
+    ) -> list[tuple[int, int]]:
+        """Helper to shift middle pixels"""
+        if len(coords) < 4:
+            return coords
+
+        new_coords = list(coords)
+
+        # Middle indices are 1 and 2
+        for idx in [1, 2]:
+            r, c = new_coords[idx]
+            if self.pattern.type == "hv":
+                # horizontal & vertical shifts
+                shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
+                new_coords[idx] = (max(0, min(7, r + shift)), c)
+
+            elif self.pattern.type == "slanted":
+                # Only vertical shifts to retain the pattern
+                dr, dc = 0, 0
+
+                # 2/3 chance to stay in place, 1/3 chance to shift
+                if torch.rand(1, generator=generator).item() > 0.66:
+                    if torch.rand(1, generator=generator).item() > 0.5:
+                        dc = 1  # right
+                    else:
+                        dc = -1  # left
+
+                new_coords[idx] = (max(0, min(7, r + dr)), max(0, min(7, c + dc)))
+
+        return new_coords
+
+    def _get_hv_lines(
+        self, generator: torch.Generator
+    ) -> tuple[list[tuple[int, int]], int]:
+        """Horizontal or vertical class, 4 pixels wide line"""
+        y = int(torch.rand(1, generator=generator).item() > 0.5)
+
+        full_coords = []
+        if y == 0:  # Horizontal
+            r = int(torch.randint(0, 8, (1,), generator=generator).item())
+            c_start = int(torch.randint(0, 5, (1,), generator=generator).item())
+            for i in range(4):
+                full_coords.append((r, c_start + i))
+        else:  # Vertical
+            c = int(torch.randint(0, 8, (1,), generator=generator).item())
+            r_start = int(torch.randint(0, 5, (1,), generator=generator).item())
+            for i in range(4):
+                full_coords.append((r_start + i, c))
+
+        if self.pattern.allow_randomized:
+            full_coords = self._apply_randomized_logic(full_coords, generator, y)
+
+        final_coords = self._apply_missing_logic(full_coords, generator)
+
+        return final_coords, y
+
+    def _get_slanted(
+        self, generator: torch.Generator
+    ) -> tuple[list[tuple[int, int]], int]:
+        """Class 0: up (/), Class 1: down (\\) of length 4"""
+
+        y = int(torch.rand(1, generator=generator).item() > 0.5)
+        box_size = 4
+
+        r_start = int(
+            torch.randint(0, 8 - box_size + 1, (1,), generator=generator).item()
+        )
+        c_start = int(
+            torch.randint(0, 8 - box_size + 1, (1,), generator=generator).item()
+        )
+
+        full_coords_rel = []
+        if y == 0:  # Up /
+            for i in range(box_size):
+                full_coords_rel.append(((box_size - 1) - i, i))
+        else:  # Down \
+            for i in range(box_size):
+                full_coords_rel.append((i, i))
+
+        full_coords = [(r_start + r, c_start + c) for r, c in full_coords_rel]
+
+        if self.pattern.allow_randomized:
+            full_coords = self._apply_randomized_logic(full_coords, generator, y)
+
+        final_coords = self._apply_missing_logic(full_coords, generator)
+        return final_coords, y
+
     def __getitem__(self, idx: int) -> RawCNNSample:
         generator = torch.Generator().manual_seed(self.seed + idx)
 
-        # Generate 8 x 8 image with Gaussian noise
-        # So we can model some spatial relationships
         x = torch.randn(8, 8, generator=generator)
 
-        # Random class
-        y = int(torch.rand(1, generator=generator).item() > 0.5)
-
-        pos = int(torch.randint(0, 8, (1,), generator=generator).item())
-        start = int(torch.randint(0, 5, (1,), generator=generator).item())
-
-        # Add horizontal or vertical bar so the CNN can recognize it
-        # TODO: make this more interesting/leverage the CNN's inductive biases better
-        # Just a testing example
-        if y == 0:
-            x[pos, start : start + 4] += self.brightness
+        # Pattern generation
+        if self.pattern.type == "hv":
+            coords, y = self._get_hv_lines(generator)
+        elif self.pattern.type == "slanted":
+            coords, y = self._get_slanted(generator)
         else:
-            x[start : start + 4, pos] += self.brightness
+            raise ValueError(f"Unknown pattern type: {self.pattern.type}")
 
-        # More noise :)
+        # Make the pattern brighter
+        for r, c in coords:
+            x[r, c] += self.brightness
+
+        # Add more noise & normalize
         x += torch.randn_like(x, generator=generator) * self.noise_std
-
         x_norm = (x - x.min()) / (x.max() - x.min())
 
-        # Convert back to (64,), so other models can use it as well (global standard)
-        return x.flatten(), y, Label.DEFAULT
+        return x_norm.flatten(), y, Label.SPATIAL
 
 
 def generate_cnn_dataset(
@@ -65,10 +191,15 @@ def generate_cnn_dataset(
     noise_std: float = 0.15,
     seed: int = 42,
     brightness: float = 3.0,
+    pattern: CNNPattern = CNNPattern.SLANTED_MISSING,
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
     dataset = CNNDataset(
-        n=n, noise_std=noise_std, seed=seed, brightness=brightness
+        n=n,
+        noise_std=noise_std,
+        seed=seed,
+        brightness=brightness,
+        pattern=pattern,
     )
     samples: list[RawCNNSample] = [dataset[i] for i in range(dataset.size)]
 
@@ -81,4 +212,5 @@ def generate_cnn_dataset(
 if __name__ == "__main__":
     generate_cnn_dataset(
         save_path=Path("data") / "cnn_raw.pt",
+        pattern=CNNPattern.SLANTED_MISSING,
     )

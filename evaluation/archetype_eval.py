@@ -48,6 +48,7 @@ ARCHETYPE_CHOICES = [
 
 SUPPORTED_MODEL_ARCHETYPE = {
     ("cnn", "spatial"),
+    ("cnn", "mlp_example"),
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
     ("gcn", "relational"),
@@ -56,6 +57,8 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "transformer"),
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
+    ("rnn", "sequential"),
+    ("mlp", "sequential"),
 }
 
 
@@ -285,6 +288,31 @@ def _build_model(
             weight_decay=config.training.weight_decay,
             grid_size=hyperparams.grid_size,
             spline_order=hyperparams.spline_order,
+            task_type=task_type,
+        )
+    if model_name == "rnn":
+        from models.rnn import RNN
+
+        return RNN(
+            input_dim=config.data.input_dim,
+            hidden_dim=config.rnn.hidden_dim,
+            num_layers=config.rnn.num_layers,
+            dropout=config.rnn.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+            task_type=task_type,
+        )
+    if model_name == "rnn":
+        from models.rnn import RNN
+
+        return RNN(
+            input_dim=config.data.input_dim,
+            hidden_dim=config.rnn.hidden_dim,
+            num_layers=config.rnn.num_layers,
+            dropout=config.rnn.dropout,
+            learning_rate=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+            task_type=task_type,
         )
 
     raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
@@ -324,6 +352,12 @@ def _ensure_translated_dataset(
         raw_path = data_dir / "transformer_raw.pt"
         if force_regenerate or not raw_path.exists():
             generate_transformer_dataset(save_path=raw_path, n=config.data.input_dim)
+    elif archetype == "sequential":
+        raw_path = data_dir / "rnn_raw.pt"
+        if force_regenerate or not raw_path.exists():
+            from data_generation.rnn_gen import generate_rnn_dataset
+
+            generate_rnn_dataset(save_path=raw_path)
     else:
         raise NotImplementedError(
             f"Generation for archetype '{archetype}' is not implemented yet."
@@ -347,6 +381,10 @@ def _ensure_translated_dataset(
             translate_transformer_dataset(
                 source_path=raw_path, target_path=translated_path
             )
+        elif model_name == "rnn":
+            from translation.to_rnn import translate_rnn_dataset
+
+            translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
         else:
             raise NotImplementedError(
                 f"Translation to model '{model_name}' is not implemented yet."
@@ -412,6 +450,7 @@ def evaluate_pair(
         enable_checkpointing=True,
         enable_progress_bar=True,
         callbacks=_get_trainer_callbacks(),
+        gradient_clip_val=1.0,
     )
 
     trainer.fit(model, datamodule=datamodule)

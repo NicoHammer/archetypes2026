@@ -9,40 +9,38 @@ class CNN(ArchetypeModel):
         self,
         learning_rate: float,
         weight_decay: float,
-        dropout: float = 0.1,
+        dropout: float = 0.25,
         in_channels: int = 1,
-    ) -> None:
+        num_classes: int = 1,
+        # TODO add regression stuff
+        task_type: str = "classification",
+    ):
         super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
         self.save_hyperparameters()
 
-        # Input is 8x8.
-        # Just an example CNN
-        # TODO: properly architect a CNN for a 8x8 classification task
-        self.backbone = nn.Sequential(
-            nn.Conv2d(in_channels, 12, kernel_size=3, padding=1),
+        # Use approach from https://www.deeplearningbook.org/contents/convnets.html
+        # Just simple 3x3 receptive field, then put information into channels
+        # Increase channels per layer to capture more complex patterns, following the doubling rule from Geron ("double the number of feature maps")
+
+        # To scale parameters up/down, channels can be reduced
+        self.features = nn.Sequential(
+            nn.Conv2d(in_channels, 8, kernel_size=3, padding=1),
+            nn.BatchNorm2d(8),
             nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            nn.Conv2d(12, 24, kernel_size=3, padding=1),
+            nn.Conv2d(8, 16, kernel_size=3, stride=2, padding=1),
+            nn.BatchNorm2d(16),
             nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
+            nn.Conv2d(16, 32, kernel_size=3, padding=1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(),
         )
 
-        self.gap = nn.AdaptiveAvgPool2d(1)
+        self.global_pool = nn.AdaptiveAvgPool2d(1)
 
-        # Just a fully-connected layer
-        self.classifier = nn.Sequential(
-            nn.Linear(24, 64),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(64, 32),
-            nn.ReLU(),
-            nn.Linear(32, 1),
-        )
+        self.classifier = nn.Sequential(nn.Flatten(), nn.Linear(32, num_classes))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.backbone(x.float())
-        x = self.gap(x)
-
-        x = x.flatten(1)
-
-        return self.classifier(x)
+    def forward(self, x):
+        x = self.features(x)
+        x = self.global_pool(x)
+        x = self.classifier(x)
+        return x

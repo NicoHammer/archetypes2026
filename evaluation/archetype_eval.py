@@ -46,6 +46,7 @@ ARCHETYPE_CHOICES = [
 SUPPORTED_MODEL_ARCHETYPE = {
     ("cnn", "spatial"),
     ("cnn", "mlp_example"),
+    ("rnn", "spatial"),
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
     ("gcn", "relational"),
@@ -314,6 +315,7 @@ def _build_model(model_name: str, task_type: str) -> pl.LightningModule:
         )
     if model_name == "rnn":
         from models.rnn import RNN
+
         return RNN(
             input_dim=config.data.input_dim,
             hidden_dim=config.rnn.hidden_dim,
@@ -375,6 +377,7 @@ def _ensure_translated_dataset(
         raw_path = data_dir / "rnn_raw.pt"
         if force_regenerate or not raw_path.exists():
             from data_generation.rnn_gen import generate_rnn_dataset
+
             generate_rnn_dataset(num_samples=num_samples, save_path=raw_path)
     else:
         raise NotImplementedError(
@@ -401,6 +404,7 @@ def _ensure_translated_dataset(
             )
         elif model_name == "rnn":
             from translation.to_rnn import translate_rnn_dataset
+
             translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
         else:
             raise NotImplementedError(
@@ -553,7 +557,7 @@ def main() -> None:
     args = parse_args()
     pl.seed_everything(args.seed, workers=True)
 
-    models, archetypes = _expand_choices(args.model, args.archetype) 
+    models, archetypes = _expand_choices(args.model, args.archetype)
 
     results: list[EvalResult] = []
     for model_name in models:

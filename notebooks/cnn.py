@@ -60,6 +60,7 @@ def _(config, generate_cnn_dataset, np, plt, ui_noise):
             brightness=10.0,
             seed=700,
         )
+    
         side = int(np.sqrt(config.data.input_dim))
         fig, axs = plt.subplots(1, 2, figsize=(6, 3))
         for ax, (cls_id, cmap) in zip(axs, [(0, "Blues"), (1, "Oranges")]):
@@ -425,8 +426,8 @@ def _(
     val_size = 512
     max_size = max(sweep_sizes)
 
-    results = []  # one row per (pattern, size, lr) — used for the summary table
-    histories = []  # one row per (pattern, size, lr, model) — used for the history plot
+    results = []  # one row per (pattern, size, lr), used for the summary table
+    histories = []  # one row per (pattern, size, lr, model), used for the history plot
 
     total = (
         len(sweep_patterns) * len(sweep_sizes) * len(learning_rates) * len(MODEL_TYPES)
@@ -442,6 +443,8 @@ def _(
                 train_sets = prepare_datasets(
                     _pattern, _size, ui_noise.value, seed=42, tag=str(_size)
                 )
+
+                # TODO see if this is necessary with the patience early-stopping
                 # Scale epochs so each dataset size gets the same total number of gradient steps
                 scaled_epochs = max(1, int(ui_epochs.value * (max_size / _size)))
 
@@ -526,7 +529,7 @@ def _(MODEL_COLORS, MODEL_TYPES, histories, plt, ui_history_select):
     for _model in MODEL_TYPES:
         if _model not in _runs:
             continue
-    
+
         _color = MODEL_COLORS[_model]
         _axs[0].plot(_runs[_model]["loss"], color=_color, label=_model.upper())
         _axs[1].plot(
@@ -577,7 +580,7 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
             edgecolor="white",
             linewidth=0.5,
         )
-    
+
         # Label each bar with its accuracy value
         for _rect, _acc in zip(_bars, _accs):
             _ax.text(
@@ -615,17 +618,17 @@ def _(MODEL_TYPES, mo, pd, results):
                 .sort_values(f"{_model}_raw", ascending=False)
                 .iloc[0]
             )
-        
+
             _best_rows.append(
                 {
                     "Pattern": _pat,
                     "Model": _model.upper(),
                     "Best LR": _best["LR"],
                     "Best Acc": f"{_best[f'{_model}_raw']:.2%}",
-                
+
                 }
             )
-        
+
     mo.vstack(
         [
             mo.md("### Learning Rate results per Model & Pattern"),
@@ -651,6 +654,85 @@ def _(fig_bars, fig_history, mo, setup, table, ui_history_select):
             mo.md("_Results saved to `data/sweep_results.csv`_"),
         ]
     )
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(f"""
+    ## Transformation from RNN
+    https://pyts.readthedocs.io/en/stable/modules/image.html
+    """)
+    return
+
+
+@app.cell
+def _(np):
+    from pyts.image import GramianAngularField, MarkovTransitionField, RecurrencePlot
+    from data_generation.rnn_gen import generate_rnn_dataset
+
+    # Dataset initialization
+    dataset = generate_rnn_dataset(num_samples=1, save_path="data/rnn_test_raw.pt")
+    threshold = 5.0
+
+    X_raw = np.array([item[0] for item in dataset])
+
+    # Wang 2015
+    gaf = GramianAngularField()
+    X_gaf = gaf.fit_transform(X_raw)
+
+    mtf = MarkovTransitionField(n_bins=8)
+    X_mtf = mtf.fit_transform(X_raw)
+
+    # Hatami 2017
+    rp = RecurrencePlot()
+    X_rp = rp.fit_transform(X_raw)
+    return X_gaf, X_mtf, X_rp, generate_rnn_dataset
+
+
+@app.cell
+def _(X_gaf, X_mtf, X_rp, plt):
+
+    fig, axes = plt.subplots(1, 3, figsize=(12, 5))
+
+    # Plot a Class 0 (below threshold)
+    axes[0].imshow(X_gaf[0], cmap='viridis', origin='lower')
+    axes[0].set_title("GAF")
+
+    axes[1].imshow(X_mtf[0], cmap='viridis', origin='lower')
+    axes[1].set_title("MTF")
+
+    axes[2].imshow(X_rp[0], cmap='viridis', origin='lower')
+    axes[2].set_title("RP")
+
+    plt.show()
+    return
+
+
+@app.cell
+def _(generate_rnn_dataset, plt, translate_cnn_dataset):
+    real_dataset = generate_rnn_dataset(num_samples=256, save_path="data/rnn_test_raw.pt")
+
+    samples = translate_cnn_dataset("data/rnn_test_raw.pt", "data/rnn_converted.pt")
+
+    class_0, class_1 = [], []
+    for x, y in samples:
+        if y == 0:
+            class_0.append(x)
+        else:
+            class_1.append(x)
+
+    test_figure, axes_test = plt.subplots(1, 2, figsize=(12, 12))
+
+    # Plot a Class 0 (below threshold)
+    axes_test[0].imshow(class_0[0].squeeze(), cmap='viridis', origin='lower')
+    axes_test[0].set_title("GAF of Class 0")
+
+    axes_test[1].imshow(class_1[0].squeeze(), cmap='viridis', origin='lower')
+    axes_test[1].set_title("GAF of Class 1")
+
+    plt.show()
+
     return
 
 

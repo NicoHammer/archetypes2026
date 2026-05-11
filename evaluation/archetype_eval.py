@@ -45,6 +45,7 @@ ARCHETYPE_CHOICES = [
 
 SUPPORTED_MODEL_ARCHETYPE = {
     ("cnn", "spatial"),
+    ("cnn", "sequential"),
     ("cnn", "mlp_example"),
     ("rnn", "spatial"),
     ("mlp", "spatial"),

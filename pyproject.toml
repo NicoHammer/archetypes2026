@@ -20,6 +20,7 @@ dependencies = [
     "torchshow>=0.5.2",
     "scikit-learn>=1.8.0",
     "networkx>=3.6.1",
+    "pyts>=0.13.0",
 ]
 
 [[tool.uv.index]]

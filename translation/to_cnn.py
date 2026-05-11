@@ -3,9 +3,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
+from pyts.image import GramianAngularField, MarkovTransitionField, RecurrencePlot
 
 from config import config
+from data_generation.label import Label
 
 type RawSample = dict[str, Any] | Sequence[Any]
 type CNNSample = tuple[torch.Tensor, int]
@@ -43,11 +46,31 @@ def _coerce_to_image_and_label(item: RawSample) -> CNNSample:
         )
 
     # TODO process label
+    if label == Label.SEQUENTIAL:
+        # Hatami 2017
+        # rp = RecurrencePlot(threshold="point", percentage=20)
+        # X_rp = rp.fit_transform(x_tensor.reshape(1, -1))
+        # X_rp_torch = torch.from_numpy(X_rp).unsqueeze(1)
+        # print("Sequential transformation!!")
 
-    # Reshape 1D vector to an 8x8 image with 1 channel (1, 8, 8)
-    x_image = x_tensor.view(1, 8, 8)
+        # Wang 2015
+        gaf = GramianAngularField()
+        X_gaf = gaf.fit_transform(x_tensor.reshape(1, -1))
+        X_gaf_torch = torch.from_numpy(X_gaf).float()
 
-    return x_image, int(y)
+        mtf = MarkovTransitionField()
+        X_mtf = mtf.fit_transform(x_tensor.reshape(1, -1))
+        X_mtf_torch = torch.from_numpy(X_mtf).float()
+
+        # Combine into 2 channels (MTF & GAF)
+        combined = torch.cat([X_gaf_torch, X_mtf_torch], dim=0)
+
+        return combined, int(y)
+    elif label == Label.DEFAULT or label == Label.SPATIAL:
+        # Reshape 1D vector to an 8x8 image with 1 channel (1, 8, 8)
+        x_image = x_tensor.view(1, 8, 8)
+
+        return x_image, int(y)
 
 
 def translate_cnn_dataset(

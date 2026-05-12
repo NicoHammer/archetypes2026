@@ -80,213 +80,6 @@ def _(mo):
 
 
 @app.cell
-def _(Dataset, Enum, Label, math, mo, nx, torch):
-    class TopologyRule(Enum):
-        # CATEGORY 1: Trivial Features (MLP, GCN, GIN succeed)
-        V1_TRIVIAL_STAR_PATH = "Cat 1: Star Hub vs Long Path (Different Degrees)"
-        V2_TRIVIAL_DENSITY = "Cat 1: Dense Graph vs Sparse Graph (Different Degrees)"
-        V3_TRIVIAL_COMPLETE_CYCLE = (
-            "Cat 1: Complete Graph vs Cycle Graph (Extreme Degree Delta)"
-        )
-
-        # CATEGORY 2: Relational Neighborhoods (MLP fails, GCN & GIN succeed)
-        V4_RELATIONAL_SNAKE = (
-            "Cat 2: 1 Long Path vs 1 Cycle + Isolated Edge (Identical Degrees)"
-        )
-        V5_RELATIONAL_FRAGMENTS = "Cat 2: Paths vs Squares + Edges (Identical Degrees)"
-        V6_RELATIONAL_ADJACENT_CHORDS = (
-            "Cat 2: Adjacent Chords vs Distant Chords (Mean-Pool Distinguishable)"
-        )
-
-        # CATEGORY 3: Sum-Pooling Isomorphism (MLP & GCN fail, GIN succeeds)
-        V7_ISOMORPH_PAN = "Cat 3: Triangle Pan vs Square Pan (Identical Degrees)"
-        V8_ISOMORPH_RINGS = "Cat 3: 1 Large Cycle vs 2 Small Cycles (Strict 2-Regular)"
-        V9_ISOMORPH_PENDANTS = (
-            "Cat 3: Cycle with Adjacent vs Distanced Pendants (Identical Degrees)"
-        )
-
-        # CATEGORY 4: Beyond 1-WL (MPNNs Fail; MLP exploits global variance)
-        V10_BEYOND_1WL_CLIQUES = (
-            "Cat 4: Disjoint K4 Cliques vs Circular Ladder (Strict 3-Regular)"
-        )
-        V11_BEYOND_1WL_LADDERS = (
-            "Cat 4: Circular Ladder vs Möbius Ladder (1-WL Indistinguishable)"
-        )
-        V12_BEYOND_1WL_BIPARTITE_CIRCULANT = (
-            "Cat 4: Complete Bipartite vs Circulant (Strict N/2-Regular)"
-        )
-
-    class CustomGCNDataset(Dataset):
-        def __init__(
-            self,
-            rule: TopologyRule,
-            size: int = 1024,
-            d: int = 64,
-            noise_std: float = 0.15,
-            seed: int = 42,
-        ):
-            self.rule = rule
-            self.size = size
-            self.d = d
-            self.noise_std = noise_std
-            self.seed = seed
-
-            self.N = int(math.sqrt(self.d))
-            if self.N * self.N != self.d:
-                raise ValueError(
-                    f"Vector dimension d={self.d} must be a perfect square."
-                )
-            if self.N < 8 or self.N % 4 != 0:
-                raise ValueError(
-                    "N must be a multiple of 4 (>= 8) for these precise archetypes."
-                )
-
-        def __len__(self) -> int:
-            return self.size
-
-        def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
-            generator = torch.Generator().manual_seed(self.seed + idx)
-            y = idx % 2
-            _nx_seed = self.seed + idx
-
-            # ==========================================
-            # CAT 1: TRIVIAL (MLP, GCN, GIN Win)
-            # ==========================================
-            if self.rule == TopologyRule.V1_TRIVIAL_STAR_PATH:
-                G = nx.star_graph(self.N - 1) if y == 1 else nx.path_graph(self.N)
-
-            elif self.rule == TopologyRule.V2_TRIVIAL_DENSITY:
-                p = 0.8 if y == 1 else 0.15
-                G = nx.erdos_renyi_graph(self.N, p=p, seed=_nx_seed)
-
-            elif self.rule == TopologyRule.V3_TRIVIAL_COMPLETE_CYCLE:
-                G = nx.complete_graph(self.N) if y == 1 else nx.cycle_graph(self.N)
-
-            # ==========================================
-            # CAT 2: RELATIONAL (GCN & GIN Win, MLP Fails)
-            # ==========================================
-            elif self.rule == TopologyRule.V4_RELATIONAL_SNAKE:
-                if y == 1:
-                    G = nx.path_graph(self.N)
-                else:
-                    G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
-
-            elif self.rule == TopologyRule.V5_RELATIONAL_FRAGMENTS:
-                if y == 1:
-                    paths = [nx.path_graph(4) for _ in range(self.N // 4)]
-                    G = nx.disjoint_union_all(paths)
-                else:
-                    edges = [nx.path_graph(2) for _ in range(self.N // 4)]
-                    squares = [nx.cycle_graph(4) for _ in range(self.N // 8)]
-                    G = nx.disjoint_union_all(edges + squares)
-
-            elif self.rule == TopologyRule.V6_RELATIONAL_ADJACENT_CHORDS:
-                G = nx.cycle_graph(self.N)
-                if y == 1:
-                    G.add_edge(0, 2)
-                    G.add_edge(1, 3)
-                else:
-                    G.add_edge(0, 2)
-                    G.add_edge(self.N // 2, (self.N // 2) + 2)
-
-            # ==========================================
-            # CAT 3: SUM-POOLING ISOMORPHISM (GIN Wins, GCN & MLP Fail)
-            # ==========================================
-            elif self.rule == TopologyRule.V7_ISOMORPH_PAN:
-                if y == 1:
-                    G = nx.cycle_graph(3)
-                    G.add_edges_from([(i, i + 1) for i in range(2, self.N - 1)])
-                else:
-                    G = nx.cycle_graph(4)
-                    G.add_edges_from([(i, i + 1) for i in range(3, self.N - 1)])
-
-            elif self.rule == TopologyRule.V8_ISOMORPH_RINGS:
-                if y == 1:
-                    G = nx.cycle_graph(self.N)
-                else:
-                    G = nx.disjoint_union(
-                        nx.cycle_graph(self.N // 2), nx.cycle_graph(self.N // 2)
-                    )
-
-            elif self.rule == TopologyRule.V9_ISOMORPH_PENDANTS:
-                G = nx.cycle_graph(self.N - 2)
-                G.add_nodes_from([self.N - 2, self.N - 1])
-                G.add_edge(0, self.N - 2)
-                if y == 1:
-                    G.add_edge(1, self.N - 1)
-                else:
-                    G.add_edge((self.N - 2) // 2, self.N - 1)
-
-            # ==========================================
-            # CAT 4: BEYOND 1-WL (MPNNs Fail; MLP may exploit global spectral variance)
-            # ==========================================
-            elif self.rule == TopologyRule.V10_BEYOND_1WL_CLIQUES:
-                if y == 1:
-                    cliques = [nx.complete_graph(4) for _ in range(self.N // 4)]
-                    G = nx.disjoint_union_all(cliques)
-                else:
-                    G = nx.circular_ladder_graph(self.N // 2)
-
-            elif self.rule == TopologyRule.V11_BEYOND_1WL_LADDERS:
-                if y == 1:
-                    G = nx.circular_ladder_graph(self.N // 2)
-                else:
-                    G = nx.cycle_graph(self.N)
-                    for i in range(self.N // 2):
-                        G.add_edge(i, i + (self.N // 2))
-
-            elif self.rule == TopologyRule.V12_BEYOND_1WL_BIPARTITE_CIRCULANT:
-                if y == 1:
-                    G = nx.complete_bipartite_graph(self.N // 2, self.N // 2)
-                else:
-                    offsets = list(range(1, (self.N // 4) + 1))
-                    G = nx.circulant_graph(self.N, offsets)
-            else:
-                G = nx.empty_graph(self.N)
-
-            # Shuffle and serialize to vector
-            mapping = dict(
-                zip(G.nodes(), torch.randperm(self.N, generator=generator).tolist())
-            )
-            G = nx.relabel_nodes(G, mapping)
-            matrix = torch.zeros((self.N, self.N))
-            for u, v in G.edges():
-                matrix[u, v] = matrix[v, u] = 1.0
-
-            degrees = matrix.sum(dim=1)
-            node_features = degrees + (
-                torch.randn(self.N, generator=generator) * self.noise_std
-            )
-            matrix += torch.diag(node_features)
-
-            return matrix.flatten(), y, Label.RELATIONAL
-
-    def generate_gcn_dataset(
-        rule: TopologyRule,
-        num_samples: int,
-        save_path: str,
-        noise_std: float,
-        d: int = 64,
-        seed: int = 42,
-    ):
-        dataset = CustomGCNDataset(
-            rule=rule, size=num_samples, d=d, noise_std=noise_std, seed=seed
-        )
-        samples = [dataset[i] for i in range(num_samples)]
-        torch.save(samples, save_path)
-        return samples
-
-    ui_rule = mo.ui.dropdown(
-        options={r.value: r for r in TopologyRule},
-        value=TopologyRule.V4_RELATIONAL_SNAKE.value,
-        label="Select Interactive Topological Variant:",
-    )
-
-    ui_rule
-    return TopologyRule, generate_gcn_dataset, ui_rule
-
-
-@app.cell
 def _(mo):
     mo.md("""
     ### 2. Global Experiment Controls
@@ -305,7 +98,7 @@ def _(mo):
     ui_epochs = mo.ui.slider(
         start=1, stop=100, step=1, value=50, label="Training Epochs"
     )
-    ui_hidden = mo.ui.slider(start=8, stop=128, step=8, value=32, label="Hidden Width")
+    ui_hidden = mo.ui.slider(start=8, stop=256, step=8, value=32, label="Hidden Width")
     ui_lr = mo.ui.number(value=0.005, step=0.001, label="Learning Rate")
     ui_seeds = mo.ui.slider(
         start=1, stop=5, step=1, value=1, label="Number of Seeds (Averaging)"
@@ -314,6 +107,7 @@ def _(mo):
     ui_d = mo.ui.dropdown(
         options={
             "64 (8 Nodes)": 64,
+            "100 (10 Nodes)": 100,
             "144 (12 Nodes)": 144,
             "256 (16 Nodes)": 256,
         },
@@ -487,13 +281,13 @@ def _(
 
         _features = _data.x.flatten().tolist()
         _node_labels = {}
-        for i in _nodes:
+        for _i in _nodes:
             parts = []
             if "Node IDs" in ui_show_labels.value:
-                parts.append(str(i))
+                parts.append(str(_i))
             if "Node Values" in ui_show_labels.value:
-                parts.append(f"({_features[i]:.2f})")
-            _node_labels[i] = "\n".join(parts)
+                parts.append(f"({_features[_i]:.2f})")
+            _node_labels[_i] = "\n".join(parts)
 
         try:
             if ui_layout.value == "smart_components":
@@ -669,7 +463,7 @@ def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, torch):
                 node_dim=1,
                 hidden_dims=[hidden_width, hidden_width],
                 learning_rate=lr,
-                weight_decay=1e-5,
+                weight_decay=1e-2,
                 dropout=0.0,
             )
         elif model_type == "gin":
@@ -685,11 +479,11 @@ def _(F, GCN, MLP, PyGDataLoader, StdDataLoader, torch):
                 input_dim=d,
                 hidden_dims=[hidden_width, hidden_width],
                 learning_rate=lr,
-                weight_decay=1e-5,
+                weight_decay=1e-2,
                 dropout=0.0,
             )
 
-        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-5)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
         history = {"loss": [], "val_acc": []}
 
         for epoch in range(epochs):
@@ -1144,15 +938,15 @@ def _(
             noise_acc_gcn.append(np.mean(_a_gcn))
             noise_acc_gin.append(np.mean(_a_gin))
             noise_acc_mlp.append(np.mean(_a_mlp))
-    return noise_acc_gcn, noise_acc_mlp, noise_sweep_vals
+    return noise_acc_gcn, noise_acc_gin, noise_acc_mlp, noise_sweep_vals
 
 
 @app.cell
-def _(noise_acc_gcn, noise_acc_mlp, noise_sweep_vals, plt):
+def _(noise_acc_gcn, noise_acc_gin, noise_acc_mlp, noise_sweep_vals, plt):
     _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
     _ax1.plot(noise_sweep_vals, noise_acc_gcn, marker="o", color="purple", label="GCN")
-    # _ax1.plot(noise_sweep_vals, noise_acc_gin, marker="D", color="teal", label="GIN")
+    _ax1.plot(noise_sweep_vals, noise_acc_gin, marker="D", color="teal", label="GIN")
     _ax1.plot(
         noise_sweep_vals,
         noise_acc_mlp,
@@ -1512,6 +1306,206 @@ def _(
     _fig_out if _fig_out is not None else mo.md(
         "*Enable 'Sweep Rules' to see the comparison plot.*"
     )
+    return
+
+
+@app.cell
+def _(CustomGCNDataset, Dataset, Enum, Label, TopologyRule, math, nx, torch):
+    class LegacyTopologyRule(Enum):
+        # CATEGORY 1: Trivial Features (MLP, GCN, GIN succeed)
+        V1_TRIVIAL_STAR_PATH = "Cat 1: Star Hub vs Long Path (Different Degrees)"
+        V2_TRIVIAL_DENSITY = "Cat 1: Dense Graph vs Sparse Graph (Different Degrees)"
+        V3_TRIVIAL_COMPLETE_CYCLE = (
+            "Cat 1: Complete Graph vs Cycle Graph (Extreme Degree Delta)"
+        )
+
+        # CATEGORY 2: Relational Neighborhoods (MLP fails, GCN & GIN succeed)
+        V4_RELATIONAL_SNAKE = (
+            "Cat 2: 1 Long Path vs 1 Cycle + Isolated Edge (Identical Degrees)"
+        )
+        V5_RELATIONAL_FRAGMENTS = "Cat 2: Paths vs Squares + Edges (Identical Degrees)"
+        V6_RELATIONAL_ADJACENT_CHORDS = (
+            "Cat 2: Adjacent Chords vs Distant Chords (Mean-Pool Distinguishable)"
+        )
+
+        # CATEGORY 3: Sum-Pooling Isomorphism (MLP & GCN fail, GIN succeeds)
+        V7_ISOMORPH_PAN = "Cat 3: Triangle Pan vs Square Pan (Identical Degrees)"
+        V8_ISOMORPH_RINGS = "Cat 3: 1 Large Cycle vs 2 Small Cycles (Strict 2-Regular)"
+        V9_ISOMORPH_PENDANTS = (
+            "Cat 3: Cycle with Adjacent vs Distanced Pendants (Identical Degrees)"
+        )
+
+        # CATEGORY 4: Beyond 1-WL (MPNNs Fail; MLP exploits global variance)
+        V10_BEYOND_1WL_CLIQUES = (
+            "Cat 4: Disjoint K4 Cliques vs Circular Ladder (Strict 3-Regular)"
+        )
+        V11_BEYOND_1WL_LADDERS = (
+            "Cat 4: Circular Ladder vs Möbius Ladder (1-WL Indistinguishable)"
+        )
+        V12_BEYOND_1WL_BIPARTITE_CIRCULANT = (
+            "Cat 4: Complete Bipartite vs Circulant (Strict N/2-Regular)"
+        )
+
+    class LegacyGCNDataset(Dataset):
+        def __init__(
+            self,
+            rule: TopologyRule,
+            size: int = 1024,
+            d: int = 64,
+            noise_std: float = 0.15,
+            seed: int = 42,
+        ):
+            self.rule = rule
+            self.size = size
+            self.d = d
+            self.noise_std = noise_std
+            self.seed = seed
+
+            self.N = int(math.sqrt(self.d))
+            if self.N * self.N != self.d:
+                raise ValueError(
+                    f"Vector dimension d={self.d} must be a perfect square."
+                )
+            if self.N < 8 or self.N % 4 != 0:
+                raise ValueError(
+                    "N must be a multiple of 4 (>= 8) for these precise archetypes."
+                )
+
+        def __len__(self) -> int:
+            return self.size
+
+        def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
+            generator = torch.Generator().manual_seed(self.seed + idx)
+            y = idx % 2
+            _nx_seed = self.seed + idx
+
+            # ==========================================
+            # CAT 1: TRIVIAL (MLP, GCN, GIN Win)
+            # ==========================================
+            if self.rule == TopologyRule.V1_TRIVIAL_STAR_PATH:
+                G = nx.star_graph(self.N - 1) if y == 1 else nx.path_graph(self.N)
+
+            elif self.rule == TopologyRule.V2_TRIVIAL_DENSITY:
+                p = 0.8 if y == 1 else 0.15
+                G = nx.erdos_renyi_graph(self.N, p=p, seed=_nx_seed)
+
+            elif self.rule == TopologyRule.V3_TRIVIAL_COMPLETE_CYCLE:
+                G = nx.complete_graph(self.N) if y == 1 else nx.cycle_graph(self.N)
+
+            # ==========================================
+            # CAT 2: RELATIONAL (GCN & GIN Win, MLP Fails)
+            # ==========================================
+            elif self.rule == TopologyRule.V4_RELATIONAL_SNAKE:
+                if y == 1:
+                    G = nx.path_graph(self.N)
+                else:
+                    G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
+
+            elif self.rule == TopologyRule.V5_RELATIONAL_FRAGMENTS:
+                if y == 1:
+                    paths = [nx.path_graph(4) for _ in range(self.N // 4)]
+                    G = nx.disjoint_union_all(paths)
+                else:
+                    edges = [nx.path_graph(2) for _ in range(self.N // 4)]
+                    squares = [nx.cycle_graph(4) for _ in range(self.N // 8)]
+                    G = nx.disjoint_union_all(edges + squares)
+
+            elif self.rule == TopologyRule.V6_RELATIONAL_ADJACENT_CHORDS:
+                G = nx.cycle_graph(self.N)
+                if y == 1:
+                    G.add_edge(0, 2)
+                    G.add_edge(1, 3)
+                else:
+                    G.add_edge(0, 2)
+                    G.add_edge(self.N // 2, (self.N // 2) + 2)
+
+            # ==========================================
+            # CAT 3: SUM-POOLING ISOMORPHISM (GIN Wins, GCN & MLP Fail)
+            # ==========================================
+            elif self.rule == TopologyRule.V7_ISOMORPH_PAN:
+                if y == 1:
+                    G = nx.cycle_graph(3)
+                    G.add_edges_from([(i, i + 1) for i in range(2, self.N - 1)])
+                else:
+                    G = nx.cycle_graph(4)
+                    G.add_edges_from([(i, i + 1) for i in range(3, self.N - 1)])
+
+            elif self.rule == TopologyRule.V8_ISOMORPH_RINGS:
+                if y == 1:
+                    G = nx.cycle_graph(self.N)
+                else:
+                    G = nx.disjoint_union(
+                        nx.cycle_graph(self.N // 2), nx.cycle_graph(self.N // 2)
+                    )
+
+            elif self.rule == TopologyRule.V9_ISOMORPH_PENDANTS:
+                G = nx.cycle_graph(self.N - 2)
+                G.add_nodes_from([self.N - 2, self.N - 1])
+                G.add_edge(0, self.N - 2)
+                if y == 1:
+                    G.add_edge(1, self.N - 1)
+                else:
+                    G.add_edge((self.N - 2) // 2, self.N - 1)
+
+            # ==========================================
+            # CAT 4: BEYOND 1-WL (MPNNs Fail; MLP may exploit global spectral variance)
+            # ==========================================
+            elif self.rule == TopologyRule.V10_BEYOND_1WL_CLIQUES:
+                if y == 1:
+                    cliques = [nx.complete_graph(4) for _ in range(self.N // 4)]
+                    G = nx.disjoint_union_all(cliques)
+                else:
+                    G = nx.circular_ladder_graph(self.N // 2)
+
+            elif self.rule == TopologyRule.V11_BEYOND_1WL_LADDERS:
+                if y == 1:
+                    G = nx.circular_ladder_graph(self.N // 2)
+                else:
+                    G = nx.cycle_graph(self.N)
+                    for i in range(self.N // 2):
+                        G.add_edge(i, i + (self.N // 2))
+
+            elif self.rule == TopologyRule.V12_BEYOND_1WL_BIPARTITE_CIRCULANT:
+                if y == 1:
+                    G = nx.complete_bipartite_graph(self.N // 2, self.N // 2)
+                else:
+                    offsets = list(range(1, (self.N // 4) + 1))
+                    G = nx.circulant_graph(self.N, offsets)
+            else:
+                G = nx.empty_graph(self.N)
+
+            # Shuffle and serialize to vector
+            mapping = dict(
+                zip(G.nodes(), torch.randperm(self.N, generator=generator).tolist())
+            )
+            G = nx.relabel_nodes(G, mapping)
+            matrix = torch.zeros((self.N, self.N))
+            for u, v in G.edges():
+                matrix[u, v] = matrix[v, u] = 1.0
+
+            degrees = matrix.sum(dim=1)
+            node_features = degrees + (
+                torch.randn(self.N, generator=generator) * self.noise_std
+            )
+            matrix += torch.diag(node_features)
+
+            return matrix.flatten(), y, Label.RELATIONAL
+
+    def legacy_generate_gcn_dataset(
+        rule: TopologyRule,
+        num_samples: int,
+        save_path: str,
+        noise_std: float,
+        d: int = 64,
+        seed: int = 42,
+    ):
+        dataset = CustomGCNDataset(
+            rule=rule, size=num_samples, d=d, noise_std=noise_std, seed=seed
+        )
+        samples = [dataset[i] for i in range(num_samples)]
+        torch.save(samples, save_path)
+        return samples
+
     return
 
 

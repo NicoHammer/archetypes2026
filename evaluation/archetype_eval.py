@@ -233,7 +233,7 @@ def _get_trainer_callbacks() -> list[pl.Callback]:
 
 
 def _build_model(
-    model_name: str, task_type: str, target_params: int
+    model_name: str, task_type: str, target_params: int, archetype: str
 ) -> pl.LightningModule:
     if model_name == "mlp":
         hyperparams = config.mlp.sweep[target_params]
@@ -271,8 +271,14 @@ def _build_model(
 
     if model_name == "gcn":
         hyperparams = config.gcn.sweep[target_params]
+        
+        if archetype == "transformer":
+            node_dim = config.data.input_dim // config.transformer.n_tokens
+        else:
+            node_dim = 1
+        
         return GCN(
-            node_dim=config.data.input_dim,
+            node_dim=node_dim,
             hidden_dims=hyperparams.hidden_dims,
             dropout=config.gcn.dropout,
             learning_rate=config.training.learning_rate,
@@ -424,7 +430,7 @@ def evaluate_pair(
     )
 
     task_type = "regression" if archetype == "mathematical" else "classification"
-    model = _build_model(model_name, task_type, target_params)
+    model = _build_model(model_name, task_type, target_params, archetype)
 
     logger = CSVLogger(
         save_dir="logs", name=f"{model_name}_{archetype}_{target_params}"

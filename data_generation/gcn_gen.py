@@ -1,6 +1,7 @@
 import math
 from pathlib import Path
 
+import networkx as nx
 import torch
 from torch.utils.data import Dataset
 
@@ -13,12 +14,12 @@ class GCNDataset(Dataset):
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         n: int | None = None,
         noise_std: float = 0.15,
         seed: int = 42,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.d = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
@@ -36,50 +37,40 @@ class GCNDataset(Dataset):
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
         generator = torch.Generator().manual_seed(self.seed + idx)
 
-        matrix = torch.zeros((self.N, self.N))
-
-        # embed node features on the diagonal with requested noise
-        
-        # use constant 1s to allow gradients to flow based purely on topology
-        node_features = torch.ones(self.N) + torch.randn(self.N, generator=generator) * self.noise_std
-        matrix += torch.diag(node_features)
-
-        # enforce perfect 50/50 class balance deterministically
         y = idx % 2
-        nodes = torch.randperm(self.N, generator=generator)
+        _nx_seed = self.seed + idx
 
         if y == 1:
-            # positive class: inject a 3-clique (triangle)
-            for i in range(3):
-                u, v = nodes[i], nodes[(i + 1) % 3]
-                weight = 1.0  # placeholder: can be random continuous weight
-                matrix[u, v] = weight
-                matrix[v, u] = weight  # symmetric for undirected
+            G = nx.path_graph(self.N)
         else:
-            # negative class: inject a star graph (center node connected to all others)
-            # a star graph provably contains 0 triangles.
-            center = nodes[0]
-            for i in range(1, self.N):
-                leaf = nodes[i]
-                weight = 1.0  # placeholder: can be random continuous weight
-                matrix[center, leaf] = weight
-                matrix[leaf, center] = weight
+            G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
 
-        x_1d = matrix.flatten()
+        mapping = dict(
+            zip(G.nodes(), torch.randperm(self.N, generator=generator).tolist())
+        )
+        G = nx.relabel_nodes(G, mapping)
+        matrix = torch.zeros((self.N, self.N))
+        for u, v in G.edges():
+            matrix[u, v] = matrix[v, u] = 1.0
 
-        return x_1d, y, Label.RELATIONAL
+        degrees = matrix.sum(dim=1)
+        node_features = degrees + (
+            torch.randn(self.N, generator=generator) * self.noise_std
+        )
+        matrix += torch.diag(node_features)
+
+        return matrix.flatten(), y, Label.RELATIONAL
 
 
 def generate_gcn_dataset(
-    num_samples: int,
     save_path: str | Path,
     n: int | None = None,
     noise_std: float = 0.15,
     seed: int = 42,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a procedural GCN dataset."""
-    dataset = GCNDataset(size=num_samples, n=n, noise_std=noise_std, seed=seed)
-    samples = [dataset[i] for i in range(num_samples)]
+    dataset = GCNDataset(n=n, noise_std=noise_std, seed=seed)
+    samples = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +80,5 @@ def generate_gcn_dataset(
 
 if __name__ == "__main__":
     generate_gcn_dataset(
-        num_samples=1024,
         save_path=Path("data") / "relational_raw.pt",
     )

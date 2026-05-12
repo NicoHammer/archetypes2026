@@ -2,90 +2,135 @@ from dataclasses import dataclass, field
 
 
 @dataclass
-class DataConfig:  # TODO: Confirm and potentially expand data-related hyperparameters
+class DataConfig:
     input_dim: int = 64
+    num_samples: int = 1024
     batch_size: int = 32
     num_workers: int = 0
-
-    # split strategy: "standard" (train/val/test) or "cross_validation"
-    split_strategy: str = "standard"
-
-    # used if split_strategy == "standard"
     train_split: float = 0.8
     val_split: float = 0.1
     test_split: float = 0.1
 
-    # used if split_strategy == "cross_validation"
-    k_folds: int = 5
-
 
 @dataclass
-class TrainingConfig:  # TODO: Confirm and potentially expand hyperparameters
-    max_epochs: int = 50
-    early_stopping_patience: int = 15
+class TrainingConfig:
+    min_epochs: int = 50
+    max_epochs: int = 500
+    early_stopping_patience: int = 20
     learning_rate: float = 1e-3
-    weight_decay: float = 1e-5
+    weight_decay: float = 1e-2
 
 
 @dataclass
-class BudgetConfig:  # TODO: Confirm and potentially expand budget-related hyperparameters
-    """Global limits that NO model is allowed to exceed."""
-
-    max_parameters: int = 50_000
-    max_layers: int = 5
+class MLPHyperparams:
+    hidden_dims: tuple[int, ...] = (64, 64)
 
 
 @dataclass
 class MLPConfig:
     """Tunable hyperparameters specifically for the MLP."""
 
-    hidden_dims: tuple[int, ...] = (64, 64)
     dropout: float = 0.1
+    sweep: dict[int, MLPHyperparams] = field(
+        default_factory=lambda: {
+            10_000: MLPHyperparams(hidden_dims=(64, 64)),  # ~8.6K params
+        }
+    )
+
+
+@dataclass
+class RNNHyperparams:
+    hidden_dim: int = 64
+    num_layers: int = 1
+
 
 @dataclass
 class RNNConfig:
-    hidden_dim: int = 64
-    num_layers: int = 1
+    """Tunable hyperparameters specifically for the RNN."""
+
     dropout: float = 0.1
+    sweep: dict[int, RNNHyperparams] = field(
+        default_factory=lambda: {
+            20_000: RNNHyperparams(hidden_dim=64, num_layers=1),
+        }
+    )
+
+
+@dataclass
+class TransformerHyperparams:
+    d_model: int = 32
+    n_heads: int = 4
+    n_layers: int = 2
+    dim_feedforward: int = 64
+
 
 @dataclass
 class TransformerConfig:
     """Tunable hyperparameters specifically for the Transformer."""
 
-    n_tokens: int = 8      # input_dim must be divisible by n_tokens
-    d_model: int = 32
-    n_heads: int = 4
-    n_layers: int = 2
-    dim_feedforward: int = 64
+    n_tokens: int = 8  # input_dim must be divisible by n_tokens
     dropout: float = 0.1
+    sweep: dict[int, TransformerHyperparams] = field(
+        default_factory=lambda: {
+            20_000: TransformerHyperparams(
+                d_model=32, n_heads=4, n_layers=2, dim_feedforward=64
+            ),  # ~17.4K params
+        }
+    )
+
+
+@dataclass
+class GCNHyperparams:
+    hidden_dims: tuple[int, ...] = (64, 64)
 
 
 @dataclass
 class GCNConfig:
     """Tunable hyperparameters specifically for the GCN."""
 
-    hidden_dims: tuple[int, ...] = (64, 64)
     dropout: float = 0.1
+    sweep: dict[int, GCNHyperparams] = field(
+        default_factory=lambda: {
+            10_000: GCNHyperparams(hidden_dims=(64, 64)),  # ~8.6K params
+        }
+    )
 
-    # TODO: Expand this with GCN-specific hyperparameters, such as:
-    # conv_type: str = "gcn"       # e.g., "gcn", "gat", "sage"
-    # pooling_type: str = "mean"   # e.g., "mean", "max", "add"
-    # num_heads: int = 1           # used if conv_type == "gat"
+
+@dataclass
+class KANHyperparams:
+    hidden_dims: tuple[int, ...] = (32, 32)
+    grid_size: int = 5
+    spline_order: int = 3
 
 
 @dataclass
 class KANConfig:
     """Tunable hyperparameters specifically for the KAN."""
 
-
-    hidden_dims: tuple[int, ...] = (32, 32)
-    # TODO: Runan - explore hyperparameters
-    grid_size: int = 5
-    spline_order: int = 3
-
     x_dim: int = 1
     y_dim: int = 1
     result_dim: int = 1
+    sweep: dict[int, KANHyperparams] = field(
+        default_factory=lambda: {
+            50_000: KANHyperparams(
+                hidden_dims=(32, 32), grid_size=5, spline_order=3
+            ),  # ~31K params
+        }
+    )
+
+
+@dataclass
+class CNNHyperparams:
+    # NOTE: This is a placeholder.
+    hidden_dims: int = 64
+
+
+@dataclass
+class CNNConfig:
+    """Tunable hyperparameters specifically for the CNN."""
+
+    dropout: float = 0.1
+    sweep: dict[int, CNNHyperparams] = field(default_factory=dict)
 
 
 @dataclass
@@ -94,7 +139,6 @@ class ProjectConfig:
 
     data: DataConfig = field(default_factory=DataConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
-    budget: BudgetConfig = field(default_factory=BudgetConfig)
 
     # model-specific configs
     mlp: MLPConfig = field(default_factory=MLPConfig)
@@ -102,7 +146,11 @@ class ProjectConfig:
     transformer: TransformerConfig = field(default_factory=TransformerConfig)
     gcn: GCNConfig = field(default_factory=GCNConfig)
     kan: KANConfig = field(default_factory=KANConfig)
+    cnn: CNNConfig = field(default_factory=CNNConfig)
 
+    @property
+    def parameter_targets(self) -> list[int]:
+        return [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
 
 
 config = ProjectConfig()

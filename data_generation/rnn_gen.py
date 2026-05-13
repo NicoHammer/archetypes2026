@@ -9,6 +9,7 @@ from enum import Enum
 class RNNTask(Enum):
     CUMSUM = "cumsum"
     ZERO_PADDED = "zero_padded"
+    TREND_STOP = "trend_stop"
 
 
 class RNNDataset(Dataset):
@@ -54,6 +55,27 @@ class RNNDataset(Dataset):
             mask[:L] = 1.0  # Mark valid steps
             
             x = torch.stack([values, mask], dim=1).flatten()
+            return x, y, Label.SEQUENTIAL
+
+        elif self.task == RNNTask.TREND_STOP:
+            L = int(torch.randint(5, self.seq_len - 2, (1,), generator=generator).item())
+            # Trend: Random walk
+            values = torch.randn(self.seq_len, generator=generator).cumsum(dim=0)
+            
+            stop_event = torch.zeros(self.seq_len)
+            stop_event[L] = 1.0
+            
+            pos_count = (values[:L] > 0).sum()
+            neg_count = (values[:L] < 0).sum()
+            y = int(pos_count > neg_count)
+            
+            # Adversarial Trap
+            if y == 1:
+                values[L+1:] = -torch.abs(values[L+1:]) - 5.0
+            else:
+                values[L+1:] = torch.abs(values[L+1:]) + 5.0
+                
+            x = torch.stack([values, stop_event], dim=1).flatten()
             return x, y, Label.SEQUENTIAL
 
         else:

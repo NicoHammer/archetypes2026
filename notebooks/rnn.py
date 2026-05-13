@@ -97,8 +97,8 @@ def _():
 @app.cell
 def _(mo):
     ui_task = mo.ui.dropdown(
-        options=["CUMSUM", "ZERO_PADDED"],
-        value="ZERO_PADDED",
+        options=["CUMSUM", "ZERO_PADDED", "TREND_STOP"],
+        value="TREND_STOP",
         label="Select Dataset Variant"
     )
     return (ui_task,)
@@ -137,6 +137,7 @@ def _(RNNDataset, RNNTask, mo, plt, ui_task):
     for _col, (_x, _color, _title) in enumerate(_examples):
         _x_seq = _x.view(-1, 2).numpy()
         _vals = _x_seq[:, 0]
+        _f2 = _x_seq[:, 1]
         _seq_len = len(_vals)
 
         if ui_task.value == "CUMSUM":
@@ -148,6 +149,14 @@ def _(RNNDataset, RNNTask, mo, plt, ui_task):
             _axes[0, _col].bar(range(_seq_len), _vals, color=_color, alpha=0.7)
             _net_count = (_vals > 0).cumsum() - (_vals < 0).cumsum()
             _axes[1, _col].plot(range(_seq_len), _net_count, color=_color, lw=2)
+            _axes[1, _col].axhline(0, color="gray", linestyle="-", lw=1)
+        elif ui_task.value == "TREND_STOP":
+            _L = int(_f2.argmax())
+            _axes[0, _col].plot(range(_L), _vals[:_L], color="tab:green", marker="o", markersize=3)
+            _axes[0, _col].plot(range(_L, _seq_len), _vals[_L:], color="tab:red", marker="x", markersize=3)
+            _axes[0, _col].axvline(_L, color="black", linestyle="--")
+            _net_count = (_vals[:_L] > 0).cumsum() - (_vals[:_L] < 0).cumsum()
+            _axes[1, _col].plot(range(_L), _net_count, color=_color, lw=2)
             _axes[1, _col].axhline(0, color="gray", linestyle="-", lw=1)
 
         _axes[0, _col].set_title(_title, fontsize=9)

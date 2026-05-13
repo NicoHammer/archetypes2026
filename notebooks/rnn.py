@@ -22,7 +22,17 @@ def _():
     from models.rnn import RNN
     from translation.to_rnn import translate_rnn_dataset
 
-    return Path, RNN, RNNDataset, RNNTask, config, evaluate_pair, mo, torch
+    return (
+        Path,
+        RNN,
+        RNNDataset,
+        RNNTask,
+        config,
+        evaluate_pair,
+        generate_rnn_dataset,
+        mo,
+        torch,
+    )
 
 
 @app.cell
@@ -97,8 +107,8 @@ def _():
 @app.cell
 def _(mo):
     ui_task = mo.ui.dropdown(
-        options=["CUMSUM", "ZERO_PADDED", "TREND_STOP"],
-        value="TREND_STOP",
+        options=["CUMSUM", "ZERO_PADDED", "TREND_STOP", "COMPLEX_FEATURES"],
+        value="COMPLEX_FEATURES",
         label="Select Dataset Variant"
     )
     return (ui_task,)
@@ -157,6 +167,12 @@ def _(RNNDataset, RNNTask, mo, plt, ui_task):
             _axes[0, _col].axvline(_L, color="black", linestyle="--")
             _net_count = (_vals[:_L] > 0).cumsum() - (_vals[:_L] < 0).cumsum()
             _axes[1, _col].plot(range(_L), _net_count, color=_color, lw=2)
+            _axes[1, _col].axhline(0, color="gray", linestyle="-", lw=1)
+        elif ui_task.value == "COMPLEX_FEATURES":
+            _c_map = {1.0: "tab:green", -1.0: "tab:red", 0.0: "gray"}
+            _bar_colors = [_c_map[float(c)] for c in _f2]
+            _axes[0, _col].bar(range(_seq_len), _vals, color=_bar_colors, alpha=0.7)
+            _axes[1, _col].plot((_vals * _f2).cumsum(), color=_color, lw=2)
             _axes[1, _col].axhline(0, color="gray", linestyle="-", lw=1)
 
         _axes[0, _col].set_title(_title, fontsize=9)
@@ -291,13 +307,17 @@ def _(mo):
 
 @app.cell
 def _(
+    Path,
+    RNNTask,
     config,
     epochs_dropdown,
     evaluate_pair,
+    generate_rnn_dataset,
     mo,
     plt,
     run_button,
     samples_slider,
+    ui_task,
 ):
     mo.stop(
         not run_button.value,
@@ -309,6 +329,14 @@ def _(
 
     _n = int(samples_slider.value)
     _e = int(epochs_dropdown.value)
+    _task_enum = getattr(RNNTask, ui_task.value)
+
+    generate_rnn_dataset(num_samples=max(_n, 2048), save_path=Path("data/rnn_raw.pt"), seed=42, task=_task_enum)
+
+    for _m in ["rnn", "mlp"]:
+        _t_path = Path(f"data/sequential_to_{_m}.pt")
+        if _t_path.exists():
+            _t_path.unlink()
 
     _rnn_result = evaluate_pair(
         model_name="rnn",
@@ -317,7 +345,7 @@ def _(
         batch_size=32,
         num_samples=_n,
         seed=42,
-        force_regenerate=True,
+        force_regenerate=False,
     )
     _mlp_result = evaluate_pair(
         model_name="mlp",
@@ -352,7 +380,7 @@ def _(
         _ax_cmp.grid(True, alpha=0.3, axis="y")
         _fig_cmp.tight_layout()
 
-        mo.vstack([
+        _out = mo.vstack([
             mo.md(f"""
             | Model | Test Accuracy |
             |---|---|
@@ -362,7 +390,8 @@ def _(
             _fig_cmp,
         ])
     else:
-        mo.md("One or both models failed to run.")
+        _out = mo.md("One or both models failed to run.")
+    _out
     return
 
 
@@ -387,17 +416,34 @@ def _(mo):
 
 
 @app.cell
-def _(evaluate_pair, mo, plt, sweep_button):
+def _(
+    Path,
+    RNNTask,
+    evaluate_pair,
+    generate_rnn_dataset,
+    mo,
+    plt,
+    sweep_button,
+    ui_task,
+):
     mo.stop(
         not sweep_button.value,
         mo.md("_Press **Run size sweep** to test across dataset sizes._"),
     )
 
     _sizes = [256, 512, 1024, 2048]
+    _task_enum = getattr(RNNTask, ui_task.value)
+
     _rnn_metrics = []
     _mlp_metrics = []
 
     for _size in _sizes:
+        generate_rnn_dataset(num_samples=_size, save_path=Path("data/rnn_raw.pt"), seed=42, task=_task_enum)
+        for _m in ["rnn", "mlp"]:
+            _t_path = Path(f"data/sequential_to_{_m}.pt")
+            if _t_path.exists():
+                _t_path.unlink()
+
         _r_rnn = evaluate_pair(
             model_name="rnn",
             archetype="sequential",
@@ -405,7 +451,7 @@ def _(evaluate_pair, mo, plt, sweep_button):
             batch_size=32,
             num_samples=_size,
             seed=42,
-            force_regenerate=True,
+            force_regenerate=False,
         )
         _r_mlp = evaluate_pair(
             model_name="mlp",

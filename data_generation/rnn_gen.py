@@ -10,6 +10,7 @@ class RNNTask(Enum):
     CUMSUM = "cumsum"
     ZERO_PADDED = "zero_padded"
     TREND_STOP = "trend_stop"
+    COMPLEX_FEATURES = "complex_features"
 
 
 class RNNDataset(Dataset):
@@ -21,7 +22,7 @@ class RNNDataset(Dataset):
         size: int = 1024,
         n: int | None = None,
         seed: int = 42,
-        task: RNNTask = RNNTask.ZERO_PADDED,
+        task: RNNTask = RNNTask.COMPLEX_FEATURES,
     ) -> None:
         self.size = size
         self.n = n if n is not None else config.data.input_dim
@@ -76,6 +77,16 @@ class RNNDataset(Dataset):
             x = torch.stack([values, stop_event], dim=1).flatten()
             return x, y, Label.SEQUENTIAL
 
+        elif self.task == RNNTask.COMPLEX_FEATURES:
+            values = torch.rand(self.seq_len, generator=generator) * 2.0 - 1.0
+            commands = torch.randint(-1, 2, (self.seq_len,), generator=generator).float()
+            
+            tally = (values * commands).sum()
+            y = int(tally > 0.0)
+            
+            x = torch.stack([values, commands], dim=1).flatten()
+            return x, y, Label.SEQUENTIAL
+
         else:
             raise ValueError(f"Unknown task {self.task}")
 
@@ -85,7 +96,7 @@ def generate_rnn_dataset(
     save_path: str | Path,
     n: int | None = None,
     seed: int = 42,
-    task: RNNTask = RNNTask.ZERO_PADDED,
+    task: RNNTask = RNNTask.COMPLEX_FEATURES,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a sequential RNN dataset."""
     dataset = RNNDataset(size=num_samples, n=n, seed=seed, task=task)

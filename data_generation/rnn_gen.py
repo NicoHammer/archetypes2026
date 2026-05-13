@@ -69,11 +69,9 @@ class RNNDataset(Dataset):
             neg_count = (values[:L] < 0).sum()
             y = int(pos_count > neg_count)
             
-            # Adversarial Trap
-            if y == 1:
-                values[L+1:] = -torch.abs(values[L+1:]) - 5.0
-            else:
-                values[L+1:] = torch.abs(values[L+1:]) + 5.0
+            # Uncorrelated Adversarial Trap: Huge noise, random sign.
+            trap_sign = 1.0 if torch.rand(1, generator=generator).item() > 0.5 else -1.0
+            values[L+1:] = trap_sign * (torch.abs(values[L+1:]) + 5.0)
                 
             x = torch.stack([values, stop_event], dim=1).flatten()
             return x, y, Label.SEQUENTIAL

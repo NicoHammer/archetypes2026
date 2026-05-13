@@ -3,36 +3,61 @@ import torch
 from torch.utils.data import Dataset
 from data_generation.label import Label
 from config import config
+from enum import Enum
+
+
+class RNNTask(Enum):
+    CUMSUM = "cumsum"
+    ZERO_PADDED = "zero_padded"
 
 
 class RNNDataset(Dataset):
-    """Example sequential dataset: cumulative threshold crossing.
-
-    Label is 1 if the cumulative sum of the sequence ever exceeds the threshold.
-    Requires tracking running state: naturally sequential.
-    TODO: replace with real archetype task.
-    """
+    """Procedural dataset for sequential logic containing multiple variations
+    based on the research group's feedback progression."""
 
     def __init__(
         self,
         size: int = 1024,
         n: int | None = None,
         seed: int = 42,
-        threshold: float = 5.0,
+        task: RNNTask = RNNTask.ZERO_PADDED,
     ) -> None:
         self.size = size
         self.n = n if n is not None else config.data.input_dim
+        self.seq_len = self.n // 2
         self.seed = seed
-        self.threshold = threshold
+        self.task = task
 
     def __len__(self) -> int:
         return self.size
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
         generator = torch.Generator().manual_seed(self.seed + idx)
-        x = torch.randn(self.n, generator=generator)
-        y = int(x.cumsum(dim=0).max() > self.threshold)
-        return x, y, Label.SEQUENTIAL
+        
+        if self.task == RNNTask.CUMSUM:
+            values = torch.randn(self.seq_len, generator=generator)
+            mask = torch.zeros(self.seq_len)  # Dummy second feature
+            y = int(values.cumsum(dim=0).max() > 5.0)
+            x = torch.stack([values, mask], dim=1).flatten()
+            return x, y, Label.SEQUENTIAL
+
+        elif self.task == RNNTask.ZERO_PADDED:
+            L = int(torch.randint(5, self.seq_len - 2, (1,), generator=generator).item())
+            values = torch.randn(self.seq_len, generator=generator)
+            values[L:] = 0.0  # Zero padding
+            
+            pos_count = (values > 0).sum()
+            neg_count = (values < 0).sum()
+            y = int(pos_count > neg_count)
+            
+            mask = torch.zeros(self.seq_len)
+            mask[:L] = 1.0  # Mark valid steps
+            
+            x = torch.stack([values, mask], dim=1).flatten()
+            return x, y, Label.SEQUENTIAL
+
+        else:
+            raise ValueError(f"Unknown task {self.task}")
 
 
 def generate_rnn_dataset(
@@ -40,10 +65,10 @@ def generate_rnn_dataset(
     save_path: str | Path,
     n: int | None = None,
     seed: int = 42,
-    threshold: float = 5.0,
+    task: RNNTask = RNNTask.ZERO_PADDED,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a sequential RNN dataset."""
-    dataset = RNNDataset(size=num_samples, n=n, seed=seed, threshold=threshold)
+    dataset = RNNDataset(size=num_samples, n=n, seed=seed, task=task)
     samples = [dataset[i] for i in range(num_samples)]
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

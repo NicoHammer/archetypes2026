@@ -17,12 +17,12 @@ def _():
         sys.path.insert(0, str(repo_root))
 
     from config import config
-    from data_generation.rnn_gen import RNNDataset, generate_rnn_dataset
+    from data_generation.rnn_gen import RNNDataset, RNNTask, generate_rnn_dataset
     from evaluation.archetype_eval import evaluate_pair
     from models.rnn import RNN
     from translation.to_rnn import translate_rnn_dataset
 
-    return Path, RNN, RNNDataset, config, evaluate_pair, mo, torch
+    return Path, RNN, RNNDataset, RNNTask, config, evaluate_pair, mo, torch
 
 
 @app.cell
@@ -30,9 +30,8 @@ def _(mo):
     mo.md("""
     # RNN (LSTM) — Sequential Archetype Notebook
 
-    Task: given a sequence of 64 random values, predict whether the cumulative
-    sum ever exceeds a threshold. Tracking a running total step by step is the
-    natural operation of an LSTM hidden state — an MLP has no built-in way to do this.
+    This notebook provides an interactive view into the dataset progression based on the professor's feedback.
+    Use the dropdown below to explore the tasks.
     """)
     return
 
@@ -97,38 +96,38 @@ def _():
 
 @app.cell
 def _(mo):
-    mo.md("""
-    ## Task Visualization
+    ui_task = mo.ui.dropdown(
+        options=["CUMSUM", "ZERO_PADDED"],
+        value="ZERO_PADDED",
+        label="Select Dataset Variant"
+    )
+    return (ui_task,)
 
-    Each column shows one sequence. Top row: raw values. Bottom row: cumulative sum.
-    The red dashed line is the threshold — label is 1 if the cumsum crosses it, 0 if not.
 
-    An LSTM processes this left to right, updating its hidden state at each step —
-    naturally tracking the running total. An MLP sees all 64 values at once as a
-    flat vector with no notion of running state.
-    """)
+@app.cell
+def _():
     return
 
 
 @app.cell
-def _(RNNDataset, mo, plt):
+def _(RNNDataset, RNNTask, mo, plt, ui_task):
     mo.stop(plt is None, mo.md("Install matplotlib: `uv add matplotlib`"))
 
-    _dataset = RNNDataset(size=200, seed=42)
-    _threshold = _dataset.threshold
+    _task_enum = getattr(RNNTask, ui_task.value)
+    _dataset = RNNDataset(size=200, seed=42, task=_task_enum)
 
     _class0, _class1 = [], []
     for _i in range(200):
         _x, _y, _ = _dataset[_i]
-        if _y == 0 and len(_class0) < 3:
+        if _y == 0 and len(_class0) < 2:
             _class0.append(_x)
-        if _y == 1 and len(_class1) < 3:
+        if _y == 1 and len(_class1) < 2:
             _class1.append(_x)
-        if len(_class0) == 3 and len(_class1) == 3:
+        if len(_class0) == 2 and len(_class1) == 2:
             break
 
-    _fig, _axes = plt.subplots(2, 6, figsize=(16, 6))
-    _fig.suptitle("Cumulative Threshold Crossing Task", fontsize=13)
+    _fig, _axes = plt.subplots(2, 4, figsize=(16, 6))
+    _fig.suptitle(f"Task: {ui_task.value}", fontsize=13)
 
     _examples = (
         [(x, "tab:blue", f"Class 0 — #{i+1}") for i, x in enumerate(_class0)] +
@@ -136,20 +135,30 @@ def _(RNNDataset, mo, plt):
     )
 
     for _col, (_x, _color, _title) in enumerate(_examples):
-        _cumsum = _x.cumsum(dim=0).numpy()
+        _x_seq = _x.view(-1, 2).numpy()
+        _vals = _x_seq[:, 0]
+        _seq_len = len(_vals)
 
-        _axes[0, _col].plot(_x.numpy(), color=_color, alpha=0.8, lw=1)
+        if ui_task.value == "CUMSUM":
+            _cumsum = _vals.cumsum()
+            _axes[0, _col].plot(_vals, color=_color, alpha=0.8, lw=1)
+            _axes[1, _col].plot(_cumsum, color=_color, lw=1.5)
+            _axes[1, _col].axhline(5.0, color="red", linestyle="--", lw=1.5)
+        elif ui_task.value == "ZERO_PADDED":
+            _axes[0, _col].bar(range(_seq_len), _vals, color=_color, alpha=0.7)
+            _net_count = (_vals > 0).cumsum() - (_vals < 0).cumsum()
+            _axes[1, _col].plot(range(_seq_len), _net_count, color=_color, lw=2)
+            _axes[1, _col].axhline(0, color="gray", linestyle="-", lw=1)
+
         _axes[0, _col].set_title(_title, fontsize=9)
         _axes[0, _col].axhline(0, color="gray", lw=0.5)
         _axes[0, _col].set_ylabel("Value" if _col == 0 else "")
         _axes[0, _col].grid(True, alpha=0.3)
 
-        _axes[1, _col].plot(_cumsum, color=_color, lw=1.5)
-        _axes[1, _col].axhline(
-            _threshold, color="red", linestyle="--", lw=1.5,
-            label=f"threshold = {_threshold}" if _col == 0 else None
-        )
-        _axes[1, _col].set_ylabel("Cumsum" if _col == 0 else "")
+        if ui_task.value == "CUMSUM":
+            _axes[1, _col].set_ylabel("Cumsum" if _col == 0 else "")
+        else:
+            _axes[1, _col].set_ylabel("Net Count" if _col == 0 else "")
         _axes[1, _col].set_xlabel("Timestep")
         _axes[1, _col].grid(True, alpha=0.3)
         if _col == 0:
@@ -169,10 +178,11 @@ def _(mo):
 
 
 @app.cell
-def _(RNNDataset, mo, plt, torch):
+def _(RNNDataset, RNNTask, mo, plt, torch, ui_task):
     mo.stop(plt is None, None)
 
-    _dataset = RNNDataset(size=1000, seed=42)
+    _task_enum = getattr(RNNTask, ui_task.value)
+    _dataset = RNNDataset(size=1000, seed=42, task=_task_enum)
     _labels = torch.tensor(
         [_dataset[i][1] for i in range(1000)], dtype=torch.float32
     )
@@ -211,10 +221,11 @@ def _(mo):
 
 
 @app.cell
-def _(RNNDataset, mo, plt, torch):
+def _(RNNDataset, RNNTask, mo, plt, torch, ui_task):
     mo.stop(plt is None, None)
 
-    _dataset = RNNDataset(size=1000, seed=42)
+    _task_enum = getattr(RNNTask, ui_task.value)
+    _dataset = RNNDataset(size=1000, seed=42, task=_task_enum)
     _xs = torch.stack([_dataset[i][0] for i in range(1000)])
     _ys = torch.tensor(
         [_dataset[i][1] for i in range(1000)], dtype=torch.float32

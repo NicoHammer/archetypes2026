@@ -16,15 +16,14 @@ from torch_geometric.loader import DataLoader as PyGDataLoader
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
-from data_generation.gnn_gen import generate_gnn_dataset
 from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from models.cnn import CNN
-from models.gnn import GNN
+from models.gcn import GCN
 from models.kan import KAN
 from models.mlp import MLP
 from translation.to_cnn import translate_cnn_dataset
-from translation.to_gnn import translate_gnn_dataset
+from translation.to_gcn import translate_gcn_dataset
 from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
 

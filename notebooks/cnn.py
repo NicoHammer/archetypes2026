@@ -21,6 +21,14 @@ def _():
     from joblib import Parallel, delayed
     from torch.utils.data import DataLoader
 
+    try:
+        import torch_geometric
+        from torch_geometric.loader import DataLoader as PyGDataLoader
+
+        torch.serialization.add_safe_globals([torch_geometric.data.data.Data])
+    except ImportError:
+        pass
+
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
@@ -28,20 +36,27 @@ def _():
     from config import config
     from data_generation.cnn_gen import CNNPattern, generate_cnn_dataset
     from models.cnn import CNN
+    from models.gcn import GCN
     from models.mlp import MLP
     from models.rnn import RNN
+    from models.transformer import Transformer
     from translation.to_cnn import translate_cnn_dataset
+    from translation.to_gcn import translate_gcn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
     from translation.to_rnn import translate_rnn_dataset
+    from translation.to_transformer import translate_transformer_dataset
 
     return (
         CNN,
         CNNPattern,
         DataLoader,
+        GCN,
         L,
         MLP,
         Parallel,
+        PyGDataLoader,
         RNN,
+        Transformer,
         config,
         datetime,
         delayed,
@@ -54,14 +69,16 @@ def _():
         plt,
         torch,
         translate_cnn_dataset,
+        translate_gcn_dataset,
         translate_mlp_example_dataset,
         translate_rnn_dataset,
+        translate_transformer_dataset,
     )
 
 
 @app.cell
 def _(config, generate_cnn_dataset, np, plt, ui_noise):
-    def visualize_pattern(name, pattern):
+    def visualize_pattern(name, pattern, distraction=False):
         samples = generate_cnn_dataset(
             num_samples=5,
             save_path="data/_viz_tmp.pt",
@@ -70,6 +87,7 @@ def _(config, generate_cnn_dataset, np, plt, ui_noise):
             pattern=pattern,
             brightness=10.0,
             seed=700,
+            distraction=distraction,
         )
 
         side = int(np.sqrt(config.data.input_dim))
@@ -93,7 +111,10 @@ def _(config, generate_cnn_dataset, np, plt, ui_noise):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    # CNN Problem Archetype: Dataset Experimentation
+    # CNN vs MLP vs RNN: Spatial Pattern Recognition Experiment
+
+    This notebook compares CNN, MLP, and RNN performance across different spatial
+    pattern recognition tasks, dataset sizes, and learning rates.
 
     ## 2. Pattern Visualization
 
@@ -196,7 +217,7 @@ def _(mo):
 
 @app.cell
 def _(CNNPattern, mo, visualize_pattern):
-    mo.center(visualize_pattern("Slanted lines", CNNPattern.SLANTED))
+    mo.center(visualize_pattern("Diagonal lines", CNNPattern.DIAGONAL))
     return
 
 
@@ -214,7 +235,9 @@ def _(mo):
 @app.cell
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
-        visualize_pattern("Slanted lines – missing blocks", CNNPattern.SLANTED_MISSING)
+        visualize_pattern(
+            "Diagonal lines – missing blocks", CNNPattern.DIAGONAL_MISSING
+        )
     )
     return
 
@@ -224,7 +247,7 @@ def _(mo):
     mo.md(r"""
     #### Randomized
 
-    Slanted lines with an additional random horizontal shift applied to each block.
+    Diagonal lines with an additional random horizontal shift applied to each block.
     This further decorrelates spatial position from class identity.
     """)
     return
@@ -234,7 +257,7 @@ def _(mo):
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
-            "Slanted lines – randomized shifts", CNNPattern.SLANTED_RANDOMIZED
+            "Diagonal lines – randomized shifts", CNNPattern.DIAGONAL_RANDOMIZED
         )
     )
     return
@@ -245,7 +268,7 @@ def _(mo):
     mo.md(r"""
     #### Missing & Randomized
 
-    The hardest slanted variant: both blocks are dropped and positions are randomised.
+    The hardest diagonal variant: both blocks are dropped and positions are randomised.
     Intended to stress-test whether any architecture can still extract the diagonal
     orientation signal when the data is maximally irregular.
     """)
@@ -256,8 +279,21 @@ def _(mo):
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
-            "Slanted lines – shifts & missing blocks",
-            CNNPattern.SLANTED_MISSING_RANDOMIZED,
+            "Diagonal lines – shifts & missing blocks",
+            CNNPattern.DIAGONAL_MISSING_RANDOMIZED,
+        )
+    )
+    return
+
+
+@app.cell
+def _(CNNPattern, mo, visualize_pattern):
+    ## Distraction Pixels
+    mo.center(
+        visualize_pattern(
+            "Horizontal & Vertical lines, with distraction pixels placed within the 8x8 grid.",
+            CNNPattern.HV_LINES,
+            True
         )
     )
     return
@@ -266,15 +302,15 @@ def _(CNNPattern, mo, visualize_pattern):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Comparison between HV & Slanted
+    ### Comparison between HV & Diagonal
 
     Number of locations:
     - HV: 40 locations
-    - Slanted: 25 locations
+    - Diagonal: 25 locations
 
-    Fixed offsets (6 vs 8) in slanted lines
+    Fixed offsets (6 vs 8) in diagonal lines
 
-    Fixed offsets over a range are easily spotted, combined with lower amount of locations. Therefore, RNNs can detect slanted lines more easily.
+    Fixed offsets over a range are easily spotted, combined with lower amount of locations. Therefore, RNNs can detect diagonal lines more easily.
 
     #### How to improve?
     - Go back to classical shapes of 3x3 to exploit the convolutional kernels in CNNs. However, less locations due to 3x3 grid size.
@@ -331,7 +367,7 @@ def _(CNNPattern, mo):
     )
     ui_patterns = mo.ui.multiselect(
         options=[p.name for p in CNNPattern],
-        value=[CNNPattern.HV_LINES.name, CNNPattern.SLANTED.name],
+        value=[CNNPattern.HV_LINES.name, CNNPattern.DIAGONAL.name],
         label="Patterns to Sweep",
     )
     ui_lr_values = mo.ui.multiselect(
@@ -346,6 +382,7 @@ def _(CNNPattern, mo):
     ui_n_jobs = mo.ui.slider(
         start=1, stop=10, step=1, value=6, label="Parallel Workers"
     )
+    ui_distraction = mo.ui.switch(value=False, label="Distraction")
 
     ui_run = mo.ui.run_button(label="Run Experiment")
 
@@ -359,10 +396,12 @@ def _(CNNPattern, mo):
             ui_lr_values,
             ui_runs,
             ui_n_jobs,
+            ui_distraction,
             ui_run,
         ]
     )
     return (
+        ui_distraction,
         ui_epochs,
         ui_lr_values,
         ui_n_jobs,
@@ -375,20 +414,44 @@ def _(CNNPattern, mo):
 
 
 @app.cell
-def _(CNN, MLP, RNN, config):
+def _(CNN, GCN, MLP, RNN, Transformer, config, plt):
     # Currently supported models
-    MODEL_TYPES = ["cnn", "mlp", "rnn"]
-    MODEL_COLORS = {"cnn": "steelblue", "mlp": "indianred", "rnn": "goldenrod"}
+    MODEL_TYPES = ["cnn", "mlp", "rnn", "gcn", "transformer"]
+
+    cmap = plt.colormaps["Set2"]
+
+    MODEL_COLORS = {
+        "mlp": cmap(0),  # Light Sage Green
+        "cnn": cmap(1),  # Light Orange
+        "rnn": cmap(2),  # Light Blue/Slate
+        "gcn": cmap(3),  # Soft Pink
+        "transformer": cmap(4),  # Lime/Apple Green
+    }
 
     def build_model(model_type, input_dim, lr):
         if model_type == "cnn":
             return CNN(
                 learning_rate=lr, weight_decay=1e-5, in_channels=1, num_classes=1
             )
-        # Temp for rnn experiment set-up, TODO replace with proper model switching
-        if model_type == "cnn_wang":
-            return CNN(
-                learning_rate=lr, weight_decay=1e-5, in_channels=2, num_classes=1
+        if model_type == "gcn":
+            return GCN(
+                node_dim=1,
+                hidden_dims=config.gcn.hidden_dims,
+                dropout=config.gcn.dropout,
+                learning_rate=lr,
+                weight_decay=config.training.weight_decay,
+            )
+        if model_type == "transformer":
+            _t = config.transformer
+            _model = Transformer(
+                input_dim=input_dim,
+                n_tokens=_t.n_tokens,
+                d_model=_t.d_model,
+                n_heads=_t.n_heads,
+                n_layers=_t.n_layers,
+                dim_feedforward=_t.dim_feedforward,
+                learning_rate=lr,
+                weight_decay=config.training.weight_decay,
             )
         if model_type == "rnn":
             return RNN(
@@ -396,14 +459,14 @@ def _(CNN, MLP, RNN, config):
                 hidden_dim=config.rnn.hidden_dim,
                 num_layers=config.rnn.num_layers,
                 learning_rate=lr,
-                weight_decay=1e-5,
+                weight_decay=config.training.weight_decay,
                 dropout=config.rnn.dropout,
             )
         return MLP(
             input_dim=input_dim,
             hidden_dims=config.mlp.hidden_dims,
             learning_rate=lr,
-            weight_decay=1e-5,
+            weight_decay=config.training.weight_decay,
             dropout=config.mlp.dropout,
         )
 
@@ -411,15 +474,16 @@ def _(CNN, MLP, RNN, config):
 
 
 @app.cell
-def _(DataLoader, L, build_model, config, pd):
+def _(DataLoader, L, PyGDataLoader, build_model, config, pd):
     def train_and_evaluate(
         train_data, val_data, test_data, model_type, lr, epochs, seed=42
     ):
         L.seed_everything(seed, workers=True)
 
-        train_loader = DataLoader(train_data, batch_size=32, shuffle=True)
-        val_loader = DataLoader(val_data, batch_size=32, shuffle=False)
-        test_loader = DataLoader(test_data, batch_size=32, shuffle=False)
+        LoaderClass = PyGDataLoader if model_type == "gcn" else DataLoader
+        train_loader = LoaderClass(train_data, batch_size=32, shuffle=True)
+        val_loader = LoaderClass(val_data, batch_size=32, shuffle=False)
+        test_loader = LoaderClass(test_data, batch_size=32, shuffle=False)
 
         model = build_model(model_type, config.data.input_dim, lr)
 
@@ -481,8 +545,11 @@ def _(
     config,
     generate_cnn_dataset,
     translate_cnn_dataset,
+    translate_gcn_dataset,
     translate_mlp_example_dataset,
     translate_rnn_dataset,
+    translate_transformer_dataset,
+    ui_distraction,
 ):
     def prepare_datasets(pattern, num_samples, noise_std, seed, tag):
         raw = f"data/cnn_{pattern.name.lower()}_{tag}_raw.pt"
@@ -494,19 +561,24 @@ def _(
             noise_std=noise_std,
             pattern=pattern,
             seed=seed,
+            distraction=ui_distraction.value,
         )
 
         return {
             "cnn": translate_cnn_dataset(raw, raw.replace("_raw", "_cnn")),
             "mlp": translate_mlp_example_dataset(raw, raw.replace("_raw", "_mlp")),
             "rnn": translate_rnn_dataset(raw, raw.replace("_raw", "_rnn")),
+            "gcn": translate_gcn_dataset(raw, raw.replace("_raw", "_gcn")),
+            "transformer": translate_transformer_dataset(
+                raw, raw.replace("_raw", "_transformer")
+            ),
         }
 
     return (prepare_datasets,)
 
 
 @app.cell
-def _(np, pd):
+def _(MODEL_TYPES, np, pd):
     # Disclaimer: generative AI was used to set-up this data aggregation
     # Prompt: data structure + "How can I aggregate these experiment results into a single table?"
     def aggregate_results(histories):
@@ -515,11 +587,10 @@ def _(np, pd):
 
         _df_hist = pd.DataFrame(histories)
         _results = []
-        _models = ["cnn", "mlp", "rnn"]
 
         for (_pat, _size_key, _lr), _grp in _df_hist.groupby(["Pattern", "Size", "LR"]):
             _row = {"Pattern": _pat, "Size": _size_key, "LR": _lr}
-            for _model in _models:
+            for _model in MODEL_TYPES:
                 _model_grp = _grp[_grp["Model"] == _model]
 
                 # Validation stats
@@ -622,9 +693,9 @@ def _(
         val_path = f"data/cnn_{pattern_name.lower()}_val_{model_type}.pt"
         test_path = f"data/cnn_{pattern_name.lower()}_test_{model_type}.pt"
 
-        train_data = torch.load(train_path)
-        val_data = torch.load(val_path)
-        test_data = torch.load(test_path)
+        train_data = torch.load(train_path, weights_only=False)
+        val_data = torch.load(val_path, weights_only=False)
+        test_data = torch.load(test_path, weights_only=False)
 
         scaled_epochs = epochs  # might need to dynamically scale so every model gets to see the sample the same amount of times over all sizes
 
@@ -675,7 +746,6 @@ def _(
 
     _results_to_save = aggregate_results(all_histories)
 
-    # Save so we can view experiments later on
     with open(_save_path, "wb") as _f:
         pickle.dump(
             {
@@ -815,23 +885,43 @@ def _(MODEL_COLORS, histories, plt, ui_history_select):
 
 
 @app.cell
-def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
-    if not results:
+def _(mo, pd, results):
+
+    _df_init = pd.DataFrame(results)
+    _all_pairs = _df_init[["Pattern", "Size"]].drop_duplicates()
+    options = [f"{row['Pattern']} – {row['Size']}" for _, row in _all_pairs.iterrows()]
+
+    bar_selector = mo.ui.multiselect(
+        options=options,
+        value=options,
+        label="Select Dataset Variants to Display:",
+    )
+    return (bar_selector,)
+
+
+@app.cell
+def _(MODEL_COLORS, MODEL_TYPES, bar_selector, np, pd, plt, results):
+    if not results or not bar_selector.value:
         fig_bars = None
+        print("No data or no variants selected.")
     else:
         _df = pd.DataFrame(results)
 
         _labels = []
         _means = {m: [] for m in MODEL_TYPES}
-        _stds = {m: [] for m in MODEL_COLORS}
+        _stds = {m: [] for m in MODEL_TYPES}
 
         _pairs = _df[["Pattern", "Size"]].drop_duplicates()
 
         for _, _row in _pairs.iterrows():
             _p = _row["Pattern"]
             _s = _row["Size"]
-            _labels.append(f"{_p} – {_s}")
+            _current_label = f"{_p} – {_s}"
 
+            if _current_label not in bar_selector.value:
+                continue
+
+            _labels.append(_current_label)
             _subset = _df[(_df["Pattern"] == _p) & (_df["Size"] == _s)]
 
             for _m in MODEL_TYPES:
@@ -842,48 +932,56 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt, results):
                 _stds[_m].append(_best_row[f"{_m}_test_std"])
 
         _n = len(_labels)
-        _x = np.arange(_n)
-        _n_models = len(MODEL_TYPES)
-        _width = 0.8 / _n_models
 
-        fig_bars, _ax = plt.subplots(figsize=(max(8, _n * 1.4), 5))
+        if _n == 0:
+            fig_bars = None
+            print("No variants selected.")
+        else:
+            _x = np.arange(_n)
+            _n_models = len(MODEL_TYPES)
+            _width = 0.8 / _n_models
 
-        for _i, _model in enumerate(MODEL_TYPES):
-            _offset = (_i - _n_models / 2 + 0.5) * _width
-            _bars = _ax.bar(
-                _x + _offset,
-                _means[_model],
-                yerr=_stds[_model],
-                capsize=3,
-                width=_width,
-                label=_model.upper(),
-                color=MODEL_COLORS[_model],
-                edgecolor="white",
-                linewidth=0.5,
-            )
+            fig_bars, _ax = plt.subplots(figsize=(max(8, _n * 1.4), 5))
 
-            for _rect, _acc in zip(_bars, _means[_model]):
-                _ax.text(
-                    _rect.get_x() + _rect.get_width() / 2,
-                    _rect.get_height() + 0.02,
-                    f"{_acc:.0%}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7,
-                    color="#333",
+            for _i, _model in enumerate(MODEL_TYPES):
+                _offset = (_i - _n_models / 2 + 0.5) * _width
+                _bars = _ax.bar(
+                    _x + _offset,
+                    _means[_model],
+                    yerr=_stds[_model],
+                    capsize=3,
+                    width=_width,
+                    label=_model.upper(),
+                    color=MODEL_COLORS[_model],
+                    edgecolor="white",
+                    linewidth=0.5,
                 )
 
-        _ax.set_xticks(_x)
-        _ax.set_xticklabels(_labels, rotation=30, ha="right", fontsize=9)
-        _ax.set_ylabel("Best Mean Test Acc. ± Std")
-        _ax.set_ylim(0, 1.15)
-        _ax.set_title(
-            "Best model test accuracy per dataset variant & size (with standard deviation)"
-        )
-        _ax.legend(title="Model")
-        _ax.grid(axis="y", color="lightgray", linewidth=0.5)
-        _ax.spines[["top", "right"]].set_visible(False)
-        plt.tight_layout()
+                for _rect, _acc in zip(_bars, _means[_model]):
+                    _ax.text(
+                        _rect.get_x() + _rect.get_width() / 2,
+                        _rect.get_height() + 0.02,
+                        f"{_acc:.0%}",
+                        ha="center",
+                        va="bottom",
+                        fontsize=7,
+                        color="#333",
+                    )
+
+            _ax.set_xticks(_x)
+            _ax.set_xticklabels(_labels, rotation=30, ha="right", fontsize=9)
+            _ax.set_ylabel("Best Mean Test Acc. ± Std")
+            _ax.set_ylim(0, 1.15)
+            _ax.set_title(
+                "Best model test accuracy per dataset variant & size (with standard deviation)"
+            )
+            _ax.legend(title="Model")
+            _ax.grid(axis="y", color="lightgray", linewidth=0.5)
+            _ax.spines[["top", "right"]].set_visible(False)
+            plt.tight_layout()
+
+            # Output the figure to Marimo's UI
+            fig_bars
     return (fig_bars,)
 
 
@@ -924,6 +1022,7 @@ def _(mo, pd, results):
 
 @app.cell
 def _(
+    bar_selector,
     best_lr_table,
     fig_bars,
     fig_history,
@@ -941,6 +1040,7 @@ def _(
                 ui_history_select if ui_history_select else mo.md(""),
                 fig_history if fig_history else mo.md(""),
                 mo.md("### Best Accuracy per Dataset Variant & Size"),
+                bar_selector if bar_selector else mo.md(""),
                 fig_bars if fig_bars else mo.md(""),
                 mo.md("### Detailed Results"),
                 table,

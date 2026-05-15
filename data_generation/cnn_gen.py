@@ -9,16 +9,16 @@ from data_generation.label import Label
 
 
 class CNNPattern(Enum):
-    # (type, allow_missing, allow_randomized)
+    # (type, allow_missing, allow_randomized, allow_distraction)
     HV_LINES = ("hv", False, False)
     HV_LINES_MISSING = ("hv", True, False)
     HV_LINES_RANDOMIZED = ("hv", False, True)
     HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
 
-    SLANTED = ("slanted", False, False)
-    SLANTED_MISSING = ("slanted", True, False)
-    SLANTED_RANDOMIZED = ("slanted", False, True)
-    SLANTED_MISSING_RANDOMIZED = ("slanted", True, True)
+    SLANTED = ("diagonal", False, False)
+    DIAGONAL_MISSING = ("diagonal", True, False)
+    DIAGONAL_RANDOMIZED = ("diagonal", False, True)
+    DIAGONAL_MISSING_RANDOMIZED = ("diagonal", True, True)
 
     def __init__(self, type: str, allow_missing: bool, allow_randomized: bool):
         self.type = type
@@ -39,7 +39,8 @@ class CNNDataset(Dataset[RawCNNSample]):
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
-        pattern: CNNPattern = CNNPattern.SLANTED_MISSING,
+        pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+        distraction: bool = False,
     ) -> None:
         self.size = size
         self.n = n if n is not None else config.data.input_dim
@@ -47,6 +48,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         self.seed = seed
         self.brightness = brightness
         self.pattern = pattern
+        self.distraction = distraction
 
     def __len__(self) -> int:
         return self.size
@@ -90,7 +92,7 @@ class CNNDataset(Dataset[RawCNNSample]):
                 shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
                 new_coords[idx] = (max(0, min(7, r + shift)), c)
 
-            elif self.pattern.type == "slanted":
+            elif self.pattern.type == "diagonal":
                 # Only vertical shifts to retain the pattern
                 dr, dc = 0, 0
 
@@ -130,7 +132,7 @@ class CNNDataset(Dataset[RawCNNSample]):
 
         return final_coords, y
 
-    def _get_slanted(
+    def _get_diagonal(
         self, generator: torch.Generator
     ) -> tuple[list[tuple[int, int]], int]:
         """Class 0: up (/), Class 1: down (\\) of length 4"""
@@ -169,14 +171,20 @@ class CNNDataset(Dataset[RawCNNSample]):
         # Pattern generation
         if self.pattern.type == "hv":
             coords, y = self._get_hv_lines(generator)
-        elif self.pattern.type == "slanted":
-            coords, y = self._get_slanted(generator)
+        elif self.pattern.type == "diagonal":
+            coords, y = self._get_diagonal(generator)
         else:
             raise ValueError(f"Unknown pattern type: {self.pattern.type}")
 
         # Make the pattern brighter
         for r, c in coords:
             x[r, c] += self.brightness
+
+        if self.distraction:
+            for _ in range(3):
+                x_axis, y_axis = torch.randint(0, 8, (2,), generator=generator).tolist()
+                if x[x_axis, y_axis] < self.brightness:
+                    x[x_axis, y_axis] += self.brightness
 
         # Add more noise & normalize
         x += torch.randn_like(x, generator=generator) * self.noise_std
@@ -192,7 +200,8 @@ def generate_cnn_dataset(
     noise_std: float = 0.15,
     seed: int = 42,
     brightness: float = 3.0,
-    pattern: CNNPattern = CNNPattern.SLANTED_MISSING,
+    pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+    distraction: bool = False,
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
     dataset = CNNDataset(
@@ -202,6 +211,7 @@ def generate_cnn_dataset(
         seed=seed,
         brightness=brightness,
         pattern=pattern,
+        distraction=distraction,
     )
     samples: list[RawCNNSample] = [dataset[i] for i in range(num_samples)]
 
@@ -215,5 +225,5 @@ if __name__ == "__main__":
     generate_cnn_dataset(
         num_samples=1024,
         save_path=Path("data") / "cnn_raw.pt",
-        pattern=CNNPattern.SLANTED_MISSING,
+        pattern=CNNPattern.DIAGONAL_MISSING,
     )

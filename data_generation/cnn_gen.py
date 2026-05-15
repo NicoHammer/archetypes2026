@@ -15,7 +15,7 @@ class CNNPattern(Enum):
     HV_LINES_RANDOMIZED = ("hv", False, True)
     HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
 
-    SLANTED = ("diagonal", False, False)
+    DIAGONAL = ("diagonal", False, False)
     DIAGONAL_MISSING = ("diagonal", True, False)
     DIAGONAL_RANDOMIZED = ("diagonal", False, True)
     DIAGONAL_MISSING_RANDOMIZED = ("diagonal", True, True)

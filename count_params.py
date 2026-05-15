@@ -28,8 +28,6 @@ def count_model_parameters(model_name: str) -> None:
     for target_params, hyperparams in model_config.sweep.items():
         try:
             task_type = "classification"
-            if model_name == "kan":
-                task_type = "regression"
 
             model = _build_model(
                 model_name=model_name, task_type=task_type, target_params=target_params

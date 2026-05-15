@@ -19,7 +19,7 @@ def _coerce_to_graph(item: Any) -> Data:
     x_1d = torch.as_tensor(x_raw, dtype=torch.float32).flatten()
     y_tensor = torch.tensor([y_raw], dtype=torch.float32)
 
-    if datatype == Label.DEFAULT or datatype == Label.MATHEMATICAL: # TODO: consider if we want to treat mathematical as a special case with a different graph structure
+    if datatype == Label.DEFAULT:
         # nodes: every element in the 64-d vector becomes an isolated node with 1 feature
         # shape becomes [64, 1]
         x_nodes = x_1d.unsqueeze(1)

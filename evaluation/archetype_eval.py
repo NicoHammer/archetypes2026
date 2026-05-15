@@ -16,18 +16,15 @@ from torch_geometric.loader import DataLoader as PyGDataLoader
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gcn_gen import generate_gcn_dataset
-from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from data_generation.transformer_gen import generate_transformer_dataset
 from models.cnn import CNN
 from models.gcn import GCN
-from models.kan import KAN
 from models.mlp import MLP
 from models.rnn import RNN
 from models.transformer import Transformer
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gcn import translate_gcn_dataset
-from translation.to_kan import translate_kan_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
 from translation.to_transformer import translate_transformer_dataset
 
@@ -35,7 +32,7 @@ warnings.filterwarnings("ignore", message=".*isinstance\\(treespec.*")
 warnings.filterwarnings("ignore", message=".*weights_only=False.*")
 torch.set_float32_matmul_precision("medium")
 
-MODEL_CHOICES = ["mlp", "cnn", "gcn", "kan", "rnn", "transformer", "all"]
+MODEL_CHOICES = ["mlp", "cnn", "gcn", "rnn", "transformer", "all"]
 
 ARCHETYPE_CHOICES = [
     "mlp_example",
@@ -43,7 +40,6 @@ ARCHETYPE_CHOICES = [
     "spatial",
     "relational",
     "transformer",
-    "mathematical",
     "all",
 ]
 
@@ -53,8 +49,6 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
     ("gcn", "relational"),
-    ("kan", "mathematical"),
-    ("mlp", "mathematical"),
     ("mlp", "transformer"),
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
@@ -286,18 +280,6 @@ def _build_model(
             task_type=task_type,
         )
 
-    if model_name == "kan":
-        hyperparams = config.kan.sweep[target_params]
-        return KAN(
-            input_dim=config.data.input_dim,
-            hidden_dims=hyperparams.hidden_dims,
-            learning_rate=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-            grid_size=hyperparams.grid_size,
-            spline_order=hyperparams.spline_order,
-            # TODO: add task_type=task_type and configure classification support in KAN model if needed
-        )
-
     if model_name == "rnn":
         hyperparams = config.rnn.sweep[target_params]
         return RNN(
@@ -334,15 +316,6 @@ def _ensure_translated_dataset(
         raw_path = data_dir / "spatial_raw.pt"
         if force_regenerate or not raw_path.exists():
             generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim)
-    # TODO: Runan - support for multi dim KAN
-    elif archetype == "mathematical":
-        raw_path = data_dir / "kan_raw.pt"
-        generate_kan_dataset(
-            save_path=raw_path,
-            x_dim=config.kan.x_dim,
-            y_dim=config.kan.y_dim,
-            result_dim=config.kan.result_dim,
-        )
     elif archetype == "transformer":
         raw_path = data_dir / "transformer_raw.pt"
         if force_regenerate or not raw_path.exists():
@@ -370,8 +343,6 @@ def _ensure_translated_dataset(
             translate_gcn_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "cnn":
             translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
-        elif model_name == "kan":
-            translate_kan_dataset(source_path=raw_path, target_path=translated_path)
         elif model_name == "transformer":
             translate_transformer_dataset(
                 source_path=raw_path, target_path=translated_path
@@ -429,7 +400,7 @@ def evaluate_pair(
         model_name=model_name,
     )
 
-    task_type = "regression" if archetype == "mathematical" else "classification"
+    task_type = "classification"
     model = _build_model(model_name, task_type, target_params, archetype)
 
     logger = CSVLogger(

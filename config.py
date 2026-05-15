@@ -97,29 +97,6 @@ class GCNConfig:
 
 
 @dataclass
-class KANHyperparams:
-    hidden_dims: tuple[int, ...] = (32, 32)
-    grid_size: int = 5
-    spline_order: int = 3
-
-
-@dataclass
-class KANConfig:
-    """Tunable hyperparameters specifically for the KAN."""
-
-    x_dim: int = 1
-    y_dim: int = 1
-    result_dim: int = 1
-    sweep: dict[int, KANHyperparams] = field(
-        default_factory=lambda: {
-            50_000: KANHyperparams(
-                hidden_dims=(32, 32), grid_size=5, spline_order=3
-            ),  # ~31K params
-        }
-    )
-
-
-@dataclass
 class CNNHyperparams:
     # NOTE: This is a placeholder.
     hidden_dims: int = 64
@@ -145,7 +122,6 @@ class ProjectConfig:
     rnn: RNNConfig = field(default_factory=RNNConfig)
     transformer: TransformerConfig = field(default_factory=TransformerConfig)
     gcn: GCNConfig = field(default_factory=GCNConfig)
-    kan: KANConfig = field(default_factory=KANConfig)
     cnn: CNNConfig = field(default_factory=CNNConfig)
 
     @property

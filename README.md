@@ -1,5 +1,5 @@
 # CSE RP Deep-Learning Archetypes
-This project contains a collection of deep learning problem archetypes for RNNs, CNNs, GCNs, KANs, and Transformers.
+This project contains a collection of deep learning problem archetypes for RNNs, CNNs, GCNs, and Transformers.
 Models and archetypes (datasets) defined for each of the architectures. To allow for a fair evaluation of each model on each archetype, a translation module is included to convert each archetype into a format that can be used by each model. Finally, an evaluation module is included to evaluate the performance of each model on each archetype.
 
 ## Libraries
@@ -59,14 +59,13 @@ class Label(Enum):
     SPATIAL = 2
     RELATIONAL = 3
     TRANSFORMER = 4
-    MATHEMATICAL = 5
 ```
 
 ### Configuration (`config.py`)
 This project operates on a centralized configuration structure:
 * **DataConfig:** Controls `input_dim`, `num_samples`, `batch_size`, and split fractions (`train_split`, `val_split`, `test_split`).
 * **TrainingConfig:** Controls training boundaries (`min_epochs`, `max_epochs`, `early_stopping_patience`), learning rate, and weight decay.
-* **Model Configs:** Each model (e.g., `MLPConfig`, `KANConfig`) contains a parameter `sweep` dictionary. This dictionary maps an approximate *target parameter count* (e.g., 10,000) to the specific hyperparameter sizes (e.g., `hidden_dims`, `grid_size`, `d_model`) required to hit that structural capacity.
+* **Model Configs:** Each model (e.g., `MLPConfig`) contains a parameter `sweep` dictionary. This dictionary maps an approximate *target parameter count* (e.g., 10,000) to the specific hyperparameter sizes (e.g., `hidden_dims`, `grid_size`, `d_model`) required to hit that structural capacity.
 
 ### Parameter Counting (`count_params.py`)
 Because models construct their architectures dynamically based on their hyperparameter sweeps, calculating the exact number of trainable parameters requires instantiating the PyTorch model.
@@ -85,7 +84,7 @@ The evaluation module is used to assess the performance of each model on each ar
 Evaluator implementation details:
 * loops over the target parameter sizes defined in the configurations.
 * skips model/archetype combinations or sweep targets that lack defined hyperparameter implementations gracefully.
-* dynamically reads the archetype to determine the evaluation task (e.g., `mathematical` triggers regression/MSE, while `relational` triggers classification/Accuracy).
+* dynamically reads the archetype to determine the evaluation task.
 * uses a Lightning `DataModule` for split + dataloaders
 * dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gcn"` to support batched PyG `Data` objects
 * dataloader workers are controlled by `config.data.num_workers`

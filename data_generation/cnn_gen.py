@@ -181,10 +181,23 @@ class CNNDataset(Dataset[RawCNNSample]):
             x[r, c] += self.brightness
 
         if self.distraction:
-            for _ in range(3):
-                x_axis, y_axis = torch.randint(0, 8, (2,), generator=generator).tolist()
-                if x[x_axis, y_axis] < self.brightness:
-                    x[x_axis, y_axis] += self.brightness
+            # Get all pixels that aren't in the pattern above
+            signal_set = set(coords)
+            candidates = [
+                (r, c) for r in range(8) for c in range(8) if (r, c) not in signal_set
+            ]
+
+            # Pick 1 to 4 distractors
+            num_distractors = int(torch.randint(1, 5, (1,), generator=generator).item())
+
+            perm = torch.randperm(len(candidates), generator=generator)
+            chosen = [
+                candidates[perm[i].item()]
+                for i in range(min(num_distractors, len(candidates)))
+            ]
+
+            for r, c in chosen:
+                x[r, c] += self.brightness
 
         # Add more noise & normalize
         x += torch.randn_like(x, generator=generator) * self.noise_std

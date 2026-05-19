@@ -15,6 +15,10 @@ def _():
     import lightning as L
     import marimo as mo
     import matplotlib.pyplot as plt
+
+    # Improve resolution for Figma poster
+    plt.rcParams["figure.dpi"] = 300
+    plt.rcParams["savefig.dpi"] = 300
     import numpy as np
     import pandas as pd
     import torch
@@ -429,14 +433,15 @@ def _(CNN, GCN, MLP, RNN, Transformer, config, plt):
     # Currently supported models
     MODEL_TYPES = ["cnn", "mlp", "rnn", "gcn", "transformer"]
 
+    # So we can easily switch later
     cmap = plt.colormaps["Set2"]
 
     MODEL_COLORS = {
-        "mlp": cmap(0),  # Light Sage Green
-        "cnn": cmap(1),  # Light Orange
-        "rnn": cmap(2),  # Light Blue/Slate
-        "gcn": cmap(3),  # Soft Pink
-        "transformer": cmap(4),  # Lime/Apple Green
+        "mlp": cmap(0),
+        "cnn": cmap(1),
+        "rnn": cmap(2),
+        "gcn": cmap(3),
+        "transformer": cmap(4),
     }
 
     def build_model(model_type, input_dim, lr):
@@ -833,6 +838,8 @@ def _(
 
 @app.cell
 def _(aggregate_results, get_histories, pickle, ui_load):
+    # TODO: current bug, an experiment needs to be run before an older experiment can be loaded
+    # Need to fix the marimo stop stuff in the above cell
     if ui_load.value != "(none)":
         with open(ui_load.value, "rb") as _f:
             _loaded = pickle.load(_f)
@@ -946,11 +953,13 @@ def _(MODEL_COLORS, MODEL_TYPES, histories, plt, ui_history_select):
 
         _axs[0].set_title(f"Train Loss — {_title}")
         _axs[0].set_xlabel("Epoch")
+        _axs[0].set_ylabel("Training Loss")
         _axs[0].legend()
 
         _axs[1].set_title(f"Val Accuracy — {_title}")
         _axs[1].set_xlabel("Epoch")
         _axs[1].set_ylim(0, 1.05)
+        _axs[1].set_ylabel("Validation Accuracy")
         _axs[1].legend()
 
         plt.tight_layout()
@@ -1121,9 +1130,7 @@ def _(MODEL_COLORS, np, pd, plt, results):
             variant_label = f"{p}\nsize={s} | {'dist' if d else 'clean'}"
 
             subset = df[
-                (df["Pattern"] == p)
-                & (df["Size"] == s)
-                & (df["Distraction"] == d)
+                (df["Pattern"] == p) & (df["Size"] == s) & (df["Distraction"] == d)
             ]
 
             if subset.empty:
@@ -1141,7 +1148,7 @@ def _(MODEL_COLORS, np, pd, plt, results):
                 max_idx = subset[f"{m}_test_mean"].idxmax()
                 m_mean = subset.loc[max_idx, f"{m}_test_mean"]
                 m_std = subset.loc[max_idx, f"{m}_test_std"]
-            
+
                 if m_mean > best_alt_mean:
                     best_alt_mean = m_mean
                     best_alt_std = m_std
@@ -1149,13 +1156,15 @@ def _(MODEL_COLORS, np, pd, plt, results):
 
             gap = cnn_mean - best_alt_mean
 
-            plot_data.append({
-                "label": variant_label,
-                "gap": gap,
-                "cnn_mean": cnn_mean,
-                "alt_mean": best_alt_mean,
-                "alt_name": best_alt_name.upper()
-            })
+            plot_data.append(
+                {
+                    "label": variant_label,
+                    "gap": gap,
+                    "cnn_mean": cnn_mean,
+                    "alt_mean": best_alt_mean,
+                    "alt_name": best_alt_name.upper(),
+                }
+            )
 
         plot_data = sorted(plot_data, key=lambda x: x["gap"], reverse=True)
 
@@ -1165,49 +1174,53 @@ def _(MODEL_COLORS, np, pd, plt, results):
         labels = [x["label"] for x in plot_data]
         gaps = [x["gap"] for x in plot_data]
         alt_names = [x["alt_name"] for x in plot_data]
-    
+
         n_variants = len(labels)
-    
+
         fig_gap, ax = plt.subplots(figsize=(max(8, n_variants * 1.5), 5))
-    
+
         cnn_color = MODEL_COLORS.get("cnn", "#ff7f0e")
-    
+
         bars = ax.bar(
             np.arange(n_variants),
             gaps,
             color=cnn_color,
             edgecolor="white",
             linewidth=0.7,
-            alpha=0.85
+            alpha=0.85,
         )
 
         for rect, data in zip(bars, plot_data):
             height = rect.get_height()
             va_direction = "bottom" if height >= 0 else "top"
             offset = 0.02 if height >= 0 else -0.02
-        
+
             ax.text(
                 rect.get_x() + rect.get_width() / 2,
                 height + offset,
-                f"+{height:.0%}\nvs {data['alt_name']}",
+                f"+{height:.0%}\nGap with {data['alt_name']}",
                 ha="center",
                 va=va_direction,
                 fontsize=7.5,
                 color="#333",
-                weight="bold" if height > 0.1 else "normal"
+                weight="bold" if height > 0.1 else "normal",
             )
 
         ax.set_xticks(np.arange(n_variants))
         ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8.5)
-        ax.set_ylabel("Classification Accuracy Gap (CNN Mean - Best Alternative Mean)")
-        ax.set_title("Classification Accuracy Gap between a CNN and the best performing alternative model", fontsize=11, pad=15)
-    
+        ax.set_ylabel("Classification Accuracy Gap (CNN mean - Other Mean)")
+        ax.set_title(
+            "Classification Accuracy Gap between a CNN and the best performing alternative model",
+            fontsize=11,
+            pad=15,
+        )
+
         ax.axhline(0, color="gray", linewidth=0.8, linestyle="--")
-    
+
         min_y = min(0, min(gaps)) - 0.1
         max_y = max(gaps) + 0.12
         ax.set_ylim(min_y, max_y)
-    
+
         ax.grid(axis="y", color="lightgray", linewidth=0.5, linestyle=":")
         ax.spines[["top", "right"]].set_visible(False)
         plt.tight_layout()

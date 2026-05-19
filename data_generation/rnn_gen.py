@@ -19,12 +19,12 @@ class RNNDataset(Dataset):
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         n: int | None = None,
         seed: int = 42,
         task: RNNTask = RNNTask.COMPLEX_FEATURES,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.n = n if n is not None else config.data.input_dim
         self.seq_len = self.n // 2
         self.seed = seed

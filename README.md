@@ -11,7 +11,6 @@ Models and archetypes (datasets) defined for each of the architectures. To allow
 - skickit-learn (used for additional metrics and data processing utilities in notebooks)
 - Marimo (interactive notebooks for data exploration, model diagnostics, and experiment reporting)
 - networkx (used for graph visualization in notebooks)
-- [Training](https://lightning.ai/docs/pytorch/stable/model/train_model_basic.html)
 
 
 ## Architecture
@@ -36,14 +35,13 @@ Each file contains:
     * the function takes in the path to the dataset and the path to save the translated dataset to
     * the function loads the dataset, translates it into a format that can be used by the model, and saves it to the specified path
     * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N and a label (binary 0/1 for classification, or a continuous float for regression)
-    * for `to_mlp_example.py`, feature dimensionality is validated against `config.data.input_dim`
 
 ### Data Generation
 The data generation module is responsible for procedurally generating the dataset for each model. 
 Each file contains:
 * the corresponding Dataset class for the archetype
 * a function to procedurally generate the dataset for the archetype
-    * the function takes in the number of samples to generate and the path to save the generated dataset to
+    * the function takes in the path to save the generated dataset to (sample sizes are driven globally via `config.data.num_samples`)
     * the function generates the dataset and saves it to the specified path
     * the format of the saved dataset is a `.pt` file containing a list of tuples, where each tuple contains a 1D vector of size N, a label (binary 0/1 for classification, or a continuous float for regression), and a label for the vector stating what type of data it is (an enum specified in `data_generation/label.py`)
 
@@ -64,24 +62,33 @@ class Label(Enum):
     MATHEMATICAL = 5
 ```
 
-### Evaluation
-The evaluation module is used to assess the performance of each model on each archetype.
-`archetype_eval.py` includes arguments to run:
-* a single model on a single archetype
-* a single model on all archetypes
-* all models on a single archetype
-* all models on all archetypes
+### Configuration (`config.py`)
+This project operates on a centralized configuration structure:
+* **DataConfig:** Controls `input_dim`, `num_samples`, `batch_size`, and split fractions (`train_split`, `val_split`, `test_split`).
+* **TrainingConfig:** Controls training boundaries (`min_epochs`, `max_epochs`, `early_stopping_patience`), learning rate, and weight decay.
+* **Model Configs:** Each model (e.g., `MLPConfig`, `KANConfig`) contains a parameter `sweep` dictionary. This dictionary maps an approximate *target parameter count* (e.g., 10,000) to the specific hyperparameter sizes (e.g., `hidden_dims`, `grid_size`, `d_model`) required to hit that structural capacity.
 
-Current implementation note: only the `mlp` + `mlp_example` pair is fully implemented; other model/archetype combinations are currently returned as skeleton placeholders (`status=skipped`).
+### Parameter Counting (`count_params.py`)
+Because models construct their architectures dynamically based on their hyperparameter sweeps, calculating the exact number of trainable parameters requires instantiating the PyTorch model.
+A standalone script is provided in the root directory:
+```bash
+uv run python count_params.py --model all
+```
+This script loops over the `sweep` dictionaries defined in `config.py`, instantiates the corresponding Lightning module using the evaluator's build logic, and computes the exact parameter count using PyTorch.
+
+### Evaluation (`archetype_eval.py`)
+The evaluation module is used to assess the performance of each model on each archetype over different capacities.
+`archetype_eval.py` includes arguments to run:
+* a single model on a single archetype for a specific parameter target
+* all models on all archetypes for all available parameter sweeps
 
 Evaluator implementation details:
+* loops over the target parameter sizes defined in the configurations.
+* skips model/archetype combinations or sweep targets that lack defined hyperparameter implementations gracefully.
 * dynamically reads the archetype to determine the evaluation task (e.g., `mathematical` triggers regression/MSE, while `relational` triggers classification/Accuracy).
 * uses a Lightning `DataModule` for split + dataloaders
 * dynamically switches to `torch_geometric.loader.DataLoader` when `model == "gcn"` to support batched PyG `Data` objects
 * dataloader workers are controlled by `config.data.num_workers`
-* enforces global model budgets before training:
-    * `config.budget.max_layers`
-    * `config.budget.max_parameters`
 
 ### Notebooks
 Marimo notebooks are included for each archetype and are intended as an interactive development surface, not just reporting artifacts.
@@ -138,17 +145,13 @@ uv run marimo export html notebooks/mlp_example.py -o notebooks/mlp_example.html
 ```
 
 ## Parameters
-The following parameters/hyperparameters are standardized across all archetypes and the evaluation. Currently, this set is incomplete and the defaults are placeholders.
-* `N` (input size): controlled by `config.data.input_dim` (default: 64)
-* `batch_size`: controlled by `config.data.batch_size` (default: 32)
-* `num_workers`: controlled by `config.data.num_workers` (default: 4)
-* `max_epochs`: controlled by `config.training.max_epochs` (default: 5)
-* global parameter budget: `config.budget.max_parameters` (default: 50,000)
-* global layer budget: `config.budget.max_layers` (default: 5)
-* MLP-specific hidden architecture: `config.mlp.hidden_dims` (default: `(64, 64)`)
-* MLP-specific dropout: `config.mlp.dropout` (default: `0.1`)
-* GCN-specific hidden architecture: `config.gcn.hidden_dims` (default: `(64, 64)`)
-* GCN-specific dropout: `config.gcn.dropout` (default: `0.1`)
+The following core parameters/hyperparameters are standardized across all archetypes and the evaluation. Check `config.py` for exact default values.
+* `input_dim`: The input vector dimensionality.
+* `num_samples`: The default size of generated datasets.
+* `batch_size`: The batch size utilized by Lightning data loaders.
+* `min_epochs` / `max_epochs`: The lower and upper bounds for the training loop.
+* `early_stopping_patience`: The number of epochs without improvement before training truncates.
+* Parameter Sweep Targets: Explicit hyperparameter configurations map to targets like `10_000`, `50_000`, etc., in the model's `sweep` dictionary.
 
 ## Getting it to run
 Install dependencies using UV ([requires uv](https://docs.astral.sh/uv/getting-started/installation/)):
@@ -167,21 +170,15 @@ Environment notes:
 * This project currently targets Python `>=3.12`.
 * `pyproject.toml` is configured to pull `torch`, `torch_geometric`, `torchvision`, and `torchaudio` from the CUDA 12.1 PyTorch index via UV sources.
 
-### Optional: Generate + Translate MLP Example Data
-Generate the raw MLP example dataset:
-```bash
-uv run python -m data_generation.mlp_example_gen
-```
-
-Translate it to the model-ready format:
-```bash
-uv run python -m translation.to_mlp_example
-```
-
 ### Run Evaluation
-Run a single model on a single archetype:
+Run a single model on a single archetype for all sweep targets:
 ```bash
 uv run python -m evaluation.archetype_eval --model mlp --archetype mlp_example
+```
+
+Run a specific model and archetype for a single parameter sweep target:
+```bash
+uv run python -m evaluation.archetype_eval --model mlp --archetype mlp_example --target-params 10000
 ```
 
 Run a single model on all archetypes:
@@ -201,21 +198,17 @@ uv run python -m evaluation.archetype_eval --model all --archetype all
 
 Useful options:
 ```bash
-uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --num-samples 2048 --force-regenerate --accelerator cpu
+uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --force-regenerate --accelerator cpu
 ```
 
 Trainer behavior:
+* Training continues for at least `min_epochs`.
 * Early stopping monitors `val_loss`.
 * Best-checkpoint evaluation is enabled (`ckpt_path="best"`).
-* Checkpoints are written under the `checkpoints/` directory.
+* Checkpoints and logs are written under the `logs/` directory.
 
-### Run Main Entry Point
-Run the evaluator entry point:
+### Parameter Diagnostics
+Count parameters for all models based on their sweep configuration:
 ```bash
-uv run python -m evaluation.archetype_eval
-```
-
-If you specifically want to run the current top-level `main.py` placeholder:
-```bash
-uv run python main.py
+uv run python count_params.py --model all
 ```

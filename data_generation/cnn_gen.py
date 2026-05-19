@@ -1,3 +1,4 @@
+from enum import Enum
 from pathlib import Path
 
 import torch
@@ -6,49 +7,143 @@ from torch.utils.data import Dataset
 from config import config
 from data_generation.label import Label
 
+
+class CNNPattern(Enum):
+    # (type, allow_missing, allow_randomized, allow_distraction)
+    HV_LINES = ("hv", False, False)
+    HV_LINES_MISSING = ("hv", True, False)
+    HV_LINES_RANDOMIZED = ("hv", False, True)
+    HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
+
+    DIAGONAL = ("diagonal", False, False)
+    DIAGONAL_MISSING = ("diagonal", True, False)
+    DIAGONAL_RANDOMIZED = ("diagonal", False, True)
+    DIAGONAL_MISSING_RANDOMIZED = ("diagonal", True, True)
+
+    def __init__(self, type: str, allow_missing: bool, allow_randomized: bool):
+        self.type = type
+        self.allow_missing = allow_missing
+        self.allow_randomized = allow_randomized
+
+
 type RawCNNSample = tuple[torch.Tensor, int, Label]
 
 
 class CNNDataset(Dataset[RawCNNSample]):
-    """Procedural dataset for a CNN vs RNN baseline classification task.
-
-    Task: Binary classification of deterministic 4x4 diagonal lines.
-    Class 0: Slanted UP (bottom-left to top-right, e.g., '/')
-    Class 1: Slanted DOWN (top-left to bottom-right, e.g., '\')
-
-    Structure: Length is always exactly 4.
-    Endpoints are guaranteed. 1 or 2 middle pixels are randomly included.
-    """
+    """Procedural dataset for a CNN classification task with multiple pattern types."""
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         n: int | None = None,
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
+        pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+        distraction: bool = False,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.n = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
         self.brightness = brightness
+        self.pattern = pattern
+        self.distraction = distraction
 
     def __len__(self) -> int:
         return self.size
 
-    def __getitem__(self, idx: int) -> RawCNNSample:
-        generator = torch.Generator().manual_seed(self.seed + idx)
+    def _apply_missing_logic(
+        self,
+        coords: list[tuple[int, int]],
+        generator: torch.Generator,
+    ) -> list[tuple[int, int]]:
+        """Helper to randomly cut-out the middle pixel of a 3-pixel line"""
+        if not self.pattern.allow_missing or len(coords) < 3:
+            return coords
 
-        # Generate 8 x 8 background with Gaussian noise
-        x = torch.randn(8, 8, generator=generator)
+        endpoints = [coords[0], coords[-1]]
+        middle_candidate = coords[1]
 
-        # Random class, one up one down
+        # 50% chance to keep or drop the single middle point
+        keep_middle = torch.rand(1, generator=generator).item() > 0.5
+
+        if keep_middle:
+            return endpoints + [middle_candidate]
+        return endpoints
+
+    def _apply_randomized_logic(
+        self,
+        coords: list[tuple[int, int]],
+        generator: torch.Generator,
+        y: int,
+    ) -> list[tuple[int, int]]:
+        """Helper to shift the middle pixel"""
+        if len(coords) < 3:
+            return coords
+
+        new_coords = list(coords)
+
+        # In a line of 3, index 1 is the only middle pixel
+        idx = 1
+        r, c = new_coords[idx]
+        if self.pattern.type == "hv":
+            # horizontal & vertical shifts
+            shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
+            new_coords[idx] = (max(0, min(7, r + shift)), c)
+
+        elif self.pattern.type == "diagonal":
+            # Only horizontal/vertical adjustments to shift off the diagonal
+            dr, dc = 0, 0
+
+            # 2/3 chance to stay in place, 1/3 chance to shift
+            if torch.rand(1, generator=generator).item() > 0.66:
+                if torch.rand(1, generator=generator).item() > 0.5:
+                    dc = 1  # right
+                else:
+                    dc = -1  # left
+
+            new_coords[idx] = (max(0, min(7, r + dr)), max(0, min(7, c + dc)))
+
+        return new_coords
+
+    def _get_hv_lines(
+        self, generator: torch.Generator
+    ) -> tuple[list[tuple[int, int]], int]:
+        """Horizontal or vertical class, 3 pixels wide line"""
         y = int(torch.rand(1, generator=generator).item() > 0.5)
 
-        box_size = 4
+        full_coords = []
+        if y == 0:  # Horizontal
+            r = int(torch.randint(0, 8, (1,), generator=generator).item())
 
-        # Determine random starting position for the 4x4 box that will contain the line
+            # For length 3, valid column start positions are 0 to 5 (8 - 3 = 5)
+            c_start = int(torch.randint(0, 6, (1,), generator=generator).item())
+            for i in range(3):
+                full_coords.append((r, c_start + i))
+        else:  # Vertical
+            c = int(torch.randint(0, 8, (1,), generator=generator).item())
+
+            # Valid row start positions are 0 to 5
+            r_start = int(torch.randint(0, 6, (1,), generator=generator).item())
+            for i in range(3):
+                full_coords.append((r_start + i, c))
+
+        if self.pattern.allow_randomized:
+            full_coords = self._apply_randomized_logic(full_coords, generator, y)
+
+        final_coords = self._apply_missing_logic(full_coords, generator)
+
+        return final_coords, y
+
+    def _get_diagonal(
+        self, generator: torch.Generator
+    ) -> tuple[list[tuple[int, int]], int]:
+        """Class 0: up (/), Class 1: down (\\) of length 3"""
+
+        y = int(torch.rand(1, generator=generator).item() > 0.5)
+        box_size = 3
+
         r_start = int(
             torch.randint(0, 8 - box_size + 1, (1,), generator=generator).item()
         )
@@ -56,56 +151,84 @@ class CNNDataset(Dataset[RawCNNSample]):
             torch.randint(0, 8 - box_size + 1, (1,), generator=generator).item()
         )
 
-        full_coords = []
-        if y == 0:
-            # Up /
+        full_coords_rel = []
+        if y == 0:  # Up /
             for i in range(box_size):
-                full_coords.append(((box_size - 1) - i, i))
+                full_coords_rel.append(((box_size - 1) - i, i))
+        else:  # Down \
+            for i in range(box_size):
+                full_coords_rel.append((i, i))
+
+        full_coords = [(r_start + r, c_start + c) for r, c in full_coords_rel]
+
+        if self.pattern.allow_randomized:
+            full_coords = self._apply_randomized_logic(full_coords, generator, y)
+
+        final_coords = self._apply_missing_logic(full_coords, generator)
+        return final_coords, y
+
+    def __getitem__(self, idx: int) -> RawCNNSample:
+        generator = torch.Generator().manual_seed(self.seed + idx)
+
+        x = torch.randn(8, 8, generator=generator)
+
+        # Pattern generation
+        if self.pattern.type == "hv":
+            coords, y = self._get_hv_lines(generator)
+        elif self.pattern.type == "diagonal":
+            coords, y = self._get_diagonal(generator)
         else:
-            # Down \
-            for i in range(box_size):
-                full_coords.append((i, i))
+            raise ValueError(f"Unknown pattern type: {self.pattern.type}")
 
-        endpoints = [full_coords[0], full_coords[-1]]
+        # Make the pattern brighter to show the pattern
+        for r, c in coords:
+            x[r, c] += self.brightness
 
-        middle_candidates = [full_coords[1], full_coords[2]]
+        if self.distraction:
+            # Get all pixels that aren't in the pattern above
+            signal_set = set(coords)
+            candidates = [
+                (r, c) for r in range(8) for c in range(8) if (r, c) not in signal_set
+            ]
 
-        # Potentially cut out one middle point
-        num_middle = int(torch.randint(1, 2, (1,), generator=generator).item())
+            # Pick 1 to 4 distractors
+            num_distractors = int(torch.randint(1, 5, (1,), generator=generator).item())
 
-        # Randomly select the middle pixels to keep
-        perm = torch.randperm(2, generator=generator)
-        chosen_middles = [middle_candidates[perm[i]] for i in range(num_middle)]
+            perm = torch.randperm(len(candidates), generator=generator)
+            chosen = [
+                candidates[perm[i].item()]
+                for i in range(min(num_distractors, len(candidates)))
+            ]
 
-        final_coords = endpoints + chosen_middles
+            for r, c in chosen:
+                x[r, c] += self.brightness
 
-        for r_rel, c_rel in final_coords:
-            x[r_start + r_rel, c_start + c_rel] += self.brightness
-
+        # Add more noise & normalize
         x += torch.randn_like(x, generator=generator) * self.noise_std
-
         x_norm = (x - x.min()) / (x.max() - x.min())
 
         return x_norm.flatten(), y, Label.SPATIAL
 
 
 def generate_cnn_dataset(
-    num_samples: int,
     save_path: str | Path,
     n: int | None = None,
     noise_std: float = 0.15,
     seed: int = 42,
     brightness: float = 3.0,
+    pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+    distraction: bool = False,
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
     dataset = CNNDataset(
-        size=num_samples,
         n=n,
         noise_std=noise_std,
         seed=seed,
         brightness=brightness,
+        pattern=pattern,
+        distraction=distraction,
     )
-    samples: list[RawCNNSample] = [dataset[i] for i in range(num_samples)]
+    samples: list[RawCNNSample] = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +238,6 @@ def generate_cnn_dataset(
 
 if __name__ == "__main__":
     generate_cnn_dataset(
-        num_samples=1024,
         save_path=Path("data") / "cnn_raw.pt",
+        pattern=CNNPattern.DIAGONAL_MISSING,
     )

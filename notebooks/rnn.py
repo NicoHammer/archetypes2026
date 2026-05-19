@@ -60,10 +60,10 @@ def _(Path, config, mo):
     | input_dim (sequence length) | {config.data.input_dim} |
     | batch_size | {config.data.batch_size} |
     | max_epochs | {config.training.max_epochs} |
-    | rnn.hidden_dim | {config.rnn.hidden_dim} |
-    | rnn.num_layers | {config.rnn.num_layers} |
+    | rnn.hidden_dim | {config.rnn.sweep[20_000].hidden_dim} |
+    | rnn.num_layers | {config.rnn.sweep[20_000].num_layers} |
     | rnn.dropout | {config.rnn.dropout} |
-    | parameter budget | {config.budget.max_parameters:,} |
+    | parameter target | 20,000 |
     """)
     return
 
@@ -73,14 +73,14 @@ def _(RNN, config, mo, torch):
     _r = config.rnn
     _model = RNN(
         input_dim=config.data.input_dim,
-        hidden_dim=_r.hidden_dim,
-        num_layers=_r.num_layers,
+        hidden_dim=_r.sweep[20_000].hidden_dim,
+        num_layers=_r.sweep[20_000].num_layers,
         dropout=_r.dropout,
         learning_rate=config.training.learning_rate,
         weight_decay=config.training.weight_decay,
     )
     _params = sum(p.numel() for p in _model.parameters() if p.requires_grad)
-    _budget = config.budget.max_parameters
+    _budget = 20_000
 
     _x = torch.randn(8, config.data.input_dim)
     with torch.no_grad():
@@ -409,7 +409,6 @@ def _(mo):
 
 @app.cell
 def _(mo):
-
     sweep_button = mo.ui.run_button(label="Run size sweep")
     mo.vstack([sweep_button])
     return (sweep_button,)

@@ -29,13 +29,13 @@ class TransformerDataset(Dataset):
 
     def __init__(
         self,
-        size: int = 1024,
+        size: int | None = None,
         n: int | None = None,
         K: int = 4,
         noise_std: float = 0.05,
         seed: int = 42,
     ) -> None:
-        self.size = size
+        self.size = size if size is not None else config.data.num_samples
         self.n = n if n is not None else config.data.input_dim
         self.K = K
         self.noise_std = noise_std
@@ -85,15 +85,14 @@ class TransformerDataset(Dataset):
 
 
 def generate_transformer_dataset(
-    num_samples: int,
     save_path: str | Path,
     n: int | None = None,
     K: int = 4,
     noise_std: float = 0.05,
     seed: int = 42,
 ) -> list[tuple[torch.Tensor, int, Label]]:
-    dataset = TransformerDataset(size=num_samples, n=n, K=K, noise_std=noise_std, seed=seed)
-    samples = [dataset[i] for i in range(num_samples)]
+    dataset = TransformerDataset(n=n, K=K, noise_std=noise_std, seed=seed)
+    samples = [dataset[i] for i in range(dataset.size)]
     save_path = Path(save_path)
     save_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(samples, save_path)

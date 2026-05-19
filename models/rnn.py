@@ -19,8 +19,12 @@ class RNN(ArchetypeModel):
         )
         self.save_hyperparameters()
 
+        # We expect 2 features per timestep: [value, mask/stop_event]
+        self.input_size = 2
+        self.seq_len = input_dim // self.input_size
+
         self.lstm = nn.LSTM(
-            input_size=1,
+            input_size=self.input_size,
             hidden_size=hidden_dim,
             num_layers=num_layers,
             batch_first=True,
@@ -32,6 +36,7 @@ class RNN(ArchetypeModel):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.ndim == 1:
             x = x.unsqueeze(0)
-        x = x.unsqueeze(-1).float()  # (batch, 64) -> (batch, 64, 1)
+        B = x.size(0)
+        x = x.view(B, self.seq_len, self.input_size).float()  # (B, 64) -> (B, 32, 2)
         out, _ = self.lstm(x)
         return self.classifier(out[:, -1, :])

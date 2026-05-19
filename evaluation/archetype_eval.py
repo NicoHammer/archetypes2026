@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import json
+import threading
 import warnings
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import lightning.pytorch as pl
@@ -76,6 +80,25 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("transformer", "xor"),
     ("mlp", "pairwise"),
     ("transformer", "pairwise"),
+    # all models on mlp_example (negative control)
+    ("rnn", "mlp_example"),
+    ("kan", "mlp_example"),
+    ("gcn", "mlp_example"),
+    # all models on pairwise (main experiment)
+    ("cnn", "pairwise"),
+    ("rnn", "pairwise"),
+    ("kan", "pairwise"),
+    ("gcn", "pairwise"),
+    # all models on transformer/KV-lookup
+    ("cnn", "transformer"),
+    ("rnn", "transformer"),
+    ("kan", "transformer"),
+    ("gcn", "transformer"),
+    # all models on xor
+    ("cnn", "xor"),
+    ("rnn", "xor"),
+    ("kan", "xor"),
+    ("gcn", "xor"),
 }
 
 
@@ -221,12 +244,34 @@ class EvalResult:
     flops: int | None = None
 
 
-def _get_trainer_callbacks() -> list[pl.Callback]:
+class _GatedEarlyStopping(EarlyStopping):
+    """Early stopping that only activates after val_metric reaches a threshold."""
+
+    def __init__(self, min_val_metric: float = 0.0, **kwargs):
+        super().__init__(**kwargs)
+        self.min_val_metric = min_val_metric
+
+    def _should_skip_check(self, trainer: pl.Trainer) -> bool:
+        if self.min_val_metric <= 0.0:
+            return super()._should_skip_check(trainer)
+        logs = trainer.callback_metrics
+        current_metric = logs.get("val_metric")
+        if current_metric is None or float(current_metric) < self.min_val_metric:
+            return True
+        return super()._should_skip_check(trainer)
+
+
+def _get_trainer_callbacks(
+    min_val_metric: float = 0.0,
+    patience: int | None = None,
+) -> list[pl.Callback]:
     """Create callbacks for early stopping and best-checkpoint tracking."""
+    eff_patience = patience if patience is not None else config.training.early_stopping_patience
     return [
-        EarlyStopping(
+        _GatedEarlyStopping(
+            min_val_metric=min_val_metric,
             monitor="val_loss",
-            patience=config.training.early_stopping_patience,
+            patience=eff_patience,
             min_delta=config.training.min_delta,
             mode="min",
         ),
@@ -266,6 +311,7 @@ def _build_model(
             dropout=config.transformer.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
+            use_mlp=config.transformer.use_mlp,
         )
 
     elif model_name == "cnn":
@@ -470,6 +516,8 @@ def evaluate_pair(
     force_regenerate: bool,
     accelerator: str = "auto",
     multi_threaded: bool = False,
+    min_val_metric: float = 0.0,
+    patience: int | None = None,
 ) -> EvalResult:
     pl.seed_everything(seed, workers=True)
 
@@ -517,8 +565,20 @@ def evaluate_pair(
     task_type = "classification"
     model = _build_model(model_name, task_type, target_params, archetype)
 
+    # Check parameter count against budget
+    from lightning.pytorch.utilities.model_summary import ModelSummary
+    summary = ModelSummary(model)
+    trainable_params = summary.trainable_parameters
+    if trainable_params > config.budget.max_parameters:
+        raise ValueError(
+            f"Model {model_name} has {trainable_params} parameters, "
+            f"which exceeds the global budget of {config.budget.max_parameters}!"
+        )
+
     logger = CSVLogger(
-        save_dir="logs", name=f"{model_name}_{archetype}_{target_params}"
+        save_dir="logs",
+        name=f"{model_name}_{archetype}_{target_params}",
+        version=f"s{seed}_{datetime.now().strftime('%H%M%S%f')}",
     )
 
     trainer = pl.Trainer(
@@ -530,7 +590,7 @@ def evaluate_pair(
         enable_checkpointing=True,
         enable_progress_bar=not multi_threaded,  # due to multi-threaded mode
         enable_model_summary=not multi_threaded,  # due to multi-threaded mode
-        callbacks=_get_trainer_callbacks(),
+        callbacks=_get_trainer_callbacks(min_val_metric=min_val_metric, patience=patience),
         gradient_clip_val=1.0,
     )
 
@@ -567,14 +627,85 @@ def evaluate_pair(
     )
 
 
-def _expand_choices(
-    model_args: list[str], archetype_arg: str
-) -> tuple[list[str], list[str]]:
+_RESULTS_DIR = Path("results")
+_index_lock = threading.Lock()
+
+
+def save_run_results(
+    result: EvalResult,
+    *,
+    archetype: str,
+    num_samples: int,
+    epochs: int,
+    batch_size: int,
+    seed: int,
+    patience: int | None = None,
+    extra: dict | None = None,
+) -> Path:
+    """Persist a single run's results to ``results/<run_id>/``."""
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = f"{result.model}_{archetype}_n{num_samples}_s{seed}_{ts}"
+    run_dir = _RESULTS_DIR / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    config_dict = {
+        "model": result.model,
+        "archetype": archetype,
+        "num_samples": num_samples,
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "seed": seed,
+        "patience": patience,
+        "timestamp": ts,
+    }
+    if extra:
+        config_dict.update(extra)
+    (run_dir / "config.json").write_text(json.dumps(config_dict, indent=2))
+
+    summary_dict = {
+        "status": result.status,
+        "test_loss": result.test_loss,
+        "test_metric": result.test_metric,
+        "note": result.note,
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary_dict, indent=2))
+
+    if result.metrics_df is not None:
+        result.metrics_df.to_csv(run_dir / "metrics.csv", index=False)
+
+    if result.model_obj is not None:
+        torch.save(result.model_obj.state_dict(), run_dir / "model.pt")
+
+    row = {
+        "run_id": run_id,
+        "model": result.model,
+        "archetype": archetype,
+        "num_samples": num_samples,
+        "epochs": epochs,
+        "seed": seed,
+        "patience": patience,
+        "status": result.status,
+        "test_loss": result.test_loss,
+        "test_metric": result.test_metric,
+        "timestamp": ts,
+    }
+    index_path = _RESULTS_DIR / "index.csv"
+    with _index_lock:
+        write_header = not index_path.exists()
+        with open(index_path, "a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+            if write_header:
+                writer.writeheader()
+            writer.writerow(row)
+
+    return run_dir
+
+
+def _expand_choices(model_args: list[str], archetype_arg: str) -> tuple[list[str], list[str]]:
     if "all" in model_args:
         models = [m for m in MODEL_CHOICES if m != "all"]
     else:
         models = model_args
-
     archetypes = (
         [a for a in ARCHETYPE_CHOICES if a != "all"]
         if archetype_arg == "all"

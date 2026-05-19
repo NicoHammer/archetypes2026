@@ -1,6 +1,35 @@
+from typing import Optional
+
 import torch
-from torch import nn
+from torch import nn, Tensor
 from models.base import ArchetypeModel
+
+
+class AttentionOnlyEncoderLayer(nn.Module):
+    """Transformer encoder layer with the FFN removed (Bermeitinger et al., 2024)."""
+
+    def __init__(self, d_model: int, nhead: int, dropout: float = 0.1) -> None:
+        super().__init__()
+        self.self_attn = nn.MultiheadAttention(
+            d_model, nhead, dropout=dropout, batch_first=True,
+        )
+        self.norm = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        src: Tensor,
+        src_mask: Optional[Tensor] = None,
+        src_key_padding_mask: Optional[Tensor] = None,
+        is_causal: bool = False,
+    ) -> Tensor:
+        attn_out = self.self_attn(
+            src, src, src,
+            attn_mask=src_mask,
+            key_padding_mask=src_key_padding_mask,
+            is_causal=is_causal,
+        )[0]
+        return self.norm(src + self.dropout(attn_out))
 
 
 class Transformer(ArchetypeModel):
@@ -28,6 +57,7 @@ class Transformer(ArchetypeModel):
         learning_rate: float,
         weight_decay: float,
         dropout: float = 0.1,
+        use_mlp: bool = True,
     ) -> None:
         super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
         self.save_hyperparameters()
@@ -37,23 +67,10 @@ class Transformer(ArchetypeModel):
 
         self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
         self.input_proj = nn.Linear(token_dim, d_model)
-
-        if dim_feedforward == 0:
-            # Custom encoder layer with no MLP block (as per micro-transformer recommendations)
-            class NoMLPEncoderLayer(nn.Module):
-                def __init__(self) -> None:
-                    super().__init__()
-                    self.self_attn = nn.MultiheadAttention(
-                        d_model, n_heads, dropout=dropout, batch_first=True
-                    )
-                    self.norm = nn.LayerNorm(d_model)
-                    self.dropout = nn.Dropout(dropout)
-
-                def forward(self, src: torch.Tensor, *args, **kwargs) -> torch.Tensor:
-                    attn_output, _ = self.self_attn(src, src, src, need_weights=False)
-                    return self.norm(src + self.dropout(attn_output))
-
-            encoder_layer = NoMLPEncoderLayer()
+        if not use_mlp or dim_feedforward == 0:
+            encoder_layer = AttentionOnlyEncoderLayer(
+                d_model=d_model, nhead=n_heads, dropout=dropout,
+            )
         else:
             encoder_layer = nn.TransformerEncoderLayer(
                 d_model=d_model,

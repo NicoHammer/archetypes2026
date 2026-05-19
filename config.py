@@ -72,6 +72,7 @@ class TransformerConfig:
 
     n_tokens: int = 16     # input_dim must be divisible by n_tokens; 16×4 = 64
     dropout: float = 0.1
+    use_mlp: bool = True
     sweep: dict[int, TransformerHyperparams] = field(
         default_factory=lambda: {
             20_000: TransformerHyperparams(

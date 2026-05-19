@@ -225,3 +225,4 @@ checkpoints/
 
 # Training data log
 logs/
+results/

@@ -7,9 +7,9 @@ class DataConfig:
     num_samples: int = 1024
     batch_size: int = 32
     num_workers: int = 0
-    train_split: float = 0.8
-    val_split: float = 0.1
-    test_split: float = 0.1
+    train_split: float = 0.25
+    val_split: float = 0.25
+    test_split: float = 0.50
 
 
 @dataclass
@@ -17,6 +17,7 @@ class TrainingConfig:
     min_epochs: int = 50
     max_epochs: int = 500
     early_stopping_patience: int = 20
+    min_delta: float = 1e-4
     learning_rate: float = 1e-3
     weight_decay: float = 1e-2
 

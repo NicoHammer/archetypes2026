@@ -65,8 +65,8 @@ def _coerce_to_graph(item: Any) -> Data:
         edge_weight = adj[edge_index[0], edge_index[1]] # all ones
         
     elif datatype == Label.SEQUENTIAL:
-        # nodes: each element in the sequence is a node with 1 feature
-        x_nodes = x_1d.unsqueeze(1)
+        # nodes: every two consecutive elements in the sequence form a node's features
+        x_nodes = x_1d.view(-1, 2)
         num_nodes = x_nodes.shape[0]
 
         # edges: Sequential Path Graph (node i connects to node i+1)

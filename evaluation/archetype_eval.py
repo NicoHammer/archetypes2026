@@ -214,6 +214,7 @@ def _get_trainer_callbacks() -> list[pl.Callback]:
         EarlyStopping(
             monitor="val_loss",
             patience=config.training.early_stopping_patience,
+            min_delta=config.training.min_delta,
             mode="min",
         ),
         ModelCheckpoint(

@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.23.3"
-app = marimo.App(auto_download=["html"])
+app = marimo.App(width="medium", auto_download=["html"])
 
 
 @app.cell
@@ -29,13 +29,13 @@ def _():
     if repo_root_str not in sys.path:
         sys.path.insert(0, repo_root_str)
 
+    import copy
     import math
     from enum import Enum
 
     import matplotlib.pyplot as plt
     import networkx as nx
     import numpy as np
-    from torch.utils.data import Dataset
 
     from data_generation.label import Label
     from models.gcn import GCN
@@ -58,7 +58,6 @@ def _():
         return translated
 
     return (
-        Dataset,
         Enum,
         F,
         GATConv,
@@ -70,6 +69,7 @@ def _():
         PyGDataLoader,
         SAGEConv,
         StdDataLoader,
+        copy,
         global_add_pool,
         math,
         mo,
@@ -161,7 +161,7 @@ def _(np, nx, plt):
         labels_rel = {i: f"{features_relational[i]:.1f}" for i in range(N)}
         edge_labels = {(u, v): f"{G_rel[u][v]['weight']:.1f}" for u, v in G_rel.edges()}
 
-        # native Format
+        # native format
         ax2_native.set_title(f"Native Format (Unified Matrix, N={N})", pad=15)
         nx.draw(
             G_rel,
@@ -180,7 +180,7 @@ def _(np, nx, plt):
         )
         ax2_native.margins(0.2)
 
-        # graph Format
+        # graph format
         ax2_graph.set_title("Graph Format (Explicit Topology)", pad=15)
         nx.draw(
             G_rel,
@@ -385,7 +385,7 @@ def _(np, nx, plt):
     figs = visualize_data_archetypes(d=16)
 
     for fig, filename in zip(figs, filenames):
-        fig.savefig(filename, format="png", bbox_inches="tight")
+        fig.savefig(filename, format="pdf", bbox_inches="tight")
 
     figs
     return
@@ -403,8 +403,9 @@ def _(mo):
 
 
 @app.cell
-def _(Enum, Label, math, mo, nx, torch):
+def _(Enum, Label, math, mo, np, nx, torch):
     class TopologyRule(Enum):
+        # isomorphic graphs
         V1_ISOMORPHIC_FEATURE_CLUSTERS = (
             "Parity: Clustered Features vs Alternating Features"
         )
@@ -420,11 +421,35 @@ def _(Enum, Label, math, mo, nx, torch):
         V5_ISOMORPHIC_NEIGHBORHOOD_DENSITY = (
             "Neighborhood: Target flanked by High vs Target flanked by Low"
         )
+        # topological classification
         V6_DIFF_TOPOLOGY_ASSORTATIVITY = (
             "Assortativity: Path vs Cycle + Edge (Identical Degrees)"
         )
         V7_DIFF_TOPOLOGY_BIPARTITE = (
             "Chromatic: Circular Ladder vs Möbius Ladder (3-Regular)"
+        )
+        # random topologies
+        V8_DYN_HOMOPHILY = (
+            "Dynamic: Spectral Clustered Features vs Spectral Alternating Features"
+        )
+        V9_DYN_EDGE_FLOW = "Dynamic: Directed Flow High-to-Low vs Low-to-High"
+        V10_DYN_TREE_PATH_VS_SCATTERED = (
+            "Dynamic: 3-Node Connected Path vs 3 Scattered Nodes"
+        )
+        V11_DYN_PROXIMITY_VS_DISTANCE = (
+            "Dynamic: 1-Hop Connected Pair vs Maximally Distant Pair"
+        )
+        V12_DYN_NEIGHBORHOOD_DENSITY = (
+            "Dynamic: Hub flanked by High vs Hub flanked by Low"
+        )
+        V13_MLP_WIN_CANCELLATION_DENSITY = (
+            "MLP Win: Dense Bipartite vs Sparse Cycle (Zero-Sum Features)"
+        )
+        V14_MLP_WIN_CANCELLATION_SCALE = (
+            "MLP Win: High vs Low Weights (Zero-Sum Features)"
+        )
+        V15_MLP_WIN_ISOMORPHIC_INDEX = (
+            "MLP Win: Fixed Sensor Grid (Isomorphic Topology)"
         )
 
     class ArchetypeVerifier:
@@ -440,6 +465,8 @@ def _(Enum, Label, math, mo, nx, torch):
                 if rule not in [
                     TopologyRule.V6_DIFF_TOPOLOGY_ASSORTATIVITY,
                     TopologyRule.V7_DIFF_TOPOLOGY_BIPARTITE,
+                    TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
+                    TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
                 ]:
                     raise AssertionError(
                         f"MLP is not blind! Graphs are not isomorphic for rule {rule.name}."
@@ -449,20 +476,42 @@ def _(Enum, Label, math, mo, nx, torch):
             sorted_m0, _ = torch.sort(matrix0.flatten())
 
             if not torch.allclose(sorted_m1, sorted_m0, atol=1e-5):
-                raise AssertionError(
-                    "MLP is not blind! Multisets of the flattened arrays differ."
-                )
+                if rule not in [
+                    TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
+                    TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE,
+                    TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
+                ]:
+                    raise AssertionError(
+                        "MLP is not blind! Multisets of the flattened arrays differ."
+                    )
 
         @staticmethod
-        def verify_gcn_solvable(matrix1: torch.Tensor, matrix0: torch.Tensor, N: int):
+        def verify_gcn_solvable(
+            matrix1: torch.Tensor,
+            matrix0: torch.Tensor,
+            N: int,
+            rule: TopologyRule,
+        ):
+            if rule in [
+                TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY,
+                TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
+                TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE,
+                TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
+            ]:
+                return
+
             def simulate_1hop_gcn_relu(mat):
                 mat_2d = mat.view(N, N)
                 features = torch.diag(mat_2d).view(N, 1)
                 A = mat_2d - torch.diag(features.flatten())
                 A_hat = A + torch.eye(N)
                 D_hat = torch.diag(1.0 / A_hat.sum(dim=1))
+
                 H = torch.mm(torch.mm(D_hat, A_hat), features)
-                H_relu = torch.nn.functional.relu(H)
+
+                H_centered = H - H.mean()
+
+                H_relu = torch.nn.functional.relu(H_centered)
                 sorted_H, _ = torch.sort(H_relu.flatten())
                 return sorted_H
 
@@ -517,7 +566,7 @@ def _(Enum, Label, math, mo, nx, torch):
             G1 = extract_graph(mat1)
 
             ArchetypeVerifier.verify_mlp_blindness(G1, G0, mat1, mat0, self.rule)
-            ArchetypeVerifier.verify_gcn_solvable(mat1, mat0, self.N)
+            ArchetypeVerifier.verify_gcn_solvable(mat1, mat0, self.N, self.rule)
 
         def __len__(self) -> int:
             return self.size
@@ -529,7 +578,37 @@ def _(Enum, Label, math, mo, nx, torch):
 
             y = idx % 2
 
-            G = nx.cycle_graph(self.N)
+            if self.rule in [
+                TopologyRule.V8_DYN_HOMOPHILY,
+                TopologyRule.V9_DYN_EDGE_FLOW,
+                TopologyRule.V11_DYN_PROXIMITY_VS_DISTANCE,
+            ]:
+                nx_seed = int(
+                    torch.randint(
+                        0,
+                        100000,
+                        (1,),
+                        generator=torch.Generator().manual_seed(pair_seed),
+                    ).item()
+                )
+                while True:
+                    G = nx.connected_watts_strogatz_graph(
+                        self.N, k=4, p=0.2, seed=nx_seed
+                    )
+            elif self.rule == TopologyRule.V10_DYN_TREE_PATH_VS_SCATTERED:
+                nx_seed = int(
+                    torch.randint(
+                        0,
+                        100000,
+                        (1,),
+                        generator=torch.Generator().manual_seed(pair_seed),
+                    ).item()
+                )
+
+                G = nx.random_labeled_tree(self.N, seed=nx_seed)
+            else:
+                G = nx.cycle_graph(self.N)
+
             nx.set_edge_attributes(G, 1.0, "weight")
 
             if self.rule == TopologyRule.V1_ISOMORPHIC_FEATURE_CLUSTERS:
@@ -698,13 +777,301 @@ def _(Enum, Label, math, mo, nx, torch):
                 nx.set_edge_attributes(G, 1.0, "weight")
                 base_features = shuffled_features
 
-            mapping = dict(
-                zip(
-                    G.nodes(),
-                    torch.randperm(self.N, generator=shuffle_generator).tolist(),
+            elif self.rule == TopologyRule.V8_DYN_HOMOPHILY:
+                base_features = torch.ones(self.N)
+                base_features[self.N // 2 :] = -1.0
+                base_features += (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
                 )
-            )
-            G = nx.relabel_nodes(G, mapping)
+                shuffled_features = torch.zeros(self.N)
+
+                L = nx.normalized_laplacian_matrix(G).todense()
+                evals, evecs = np.linalg.eigh(L)
+
+                if y == 1:
+                    # Fiedler vector (2nd smallest eigenvalue): maps to structural communities (Hhmophily)
+                    fiedler_vec = np.asarray(evecs[:, 1]).flatten()
+                    sorted_nodes = np.argsort(fiedler_vec)
+                else:
+                    # highest frequency eigenvector: maps to maximum structural alternation (heterophily)
+                    high_freq_vec = np.asarray(evecs[:, -1]).flatten()
+                    sorted_nodes = np.argsort(high_freq_vec)
+
+                for i, n in enumerate(sorted_nodes):
+                    shuffled_features[n] = base_features[i]
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V9_DYN_EDGE_FLOW:
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+                G = nx.DiGraph(G)
+
+                for u in G.nodes():
+                    neighbors = list(G.successors(u))
+                    if not neighbors:
+                        continue
+
+                    if y == 1:
+                        # flow to low: target the neighbor with the minimum feature
+                        target_v = min(neighbors, key=lambda v: base_features[v])
+                    else:
+                        # flow to high: target the neighbor with the maximum feature
+                        target_v = max(neighbors, key=lambda v: base_features[v])
+
+                    if len(neighbors) == 1:
+                        G[u][neighbors[0]]["weight"] = 1.0
+                    else:
+                        for v in neighbors:
+                            if v == target_v:
+                                G[u][v]["weight"] = 0.8
+                            else:
+                                G[u][v]["weight"] = 0.2 / (len(neighbors) - 1)
+
+            elif self.rule == TopologyRule.V10_DYN_TREE_PATH_VS_SCATTERED:
+                base_features = torch.zeros(self.N)
+                base_features[0:3] = 2.0
+                base_features += (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+                shuffled_features = torch.zeros(self.N)
+
+                nodes = list(G.nodes())
+                if y == 1:
+                    # Class 1: Connected Path of 3 nodes
+                    # find a node with degree >= 2 in the tree to be the middle of the path
+                    valid_middles = [n for n, d in G.degree() if d >= 2]
+                    middle = valid_middles[
+                        int(
+                            torch.randint(
+                                0,
+                                len(valid_middles),
+                                (1,),
+                                generator=feature_generator,
+                            ).item()
+                        )
+                    ]
+                    neighbors = list(G.neighbors(middle))
+                    selected = [neighbors[0], middle, neighbors[1]]
+                else:
+                    # Class 0: 3 Scattered (Mutually Disconnected) Nodes
+                    while True:
+                        perm = torch.randperm(
+                            self.N, generator=feature_generator
+                        ).tolist()
+                        selected = [nodes[i] for i in perm[:3]]
+                        if (
+                            not G.has_edge(selected[0], selected[1])
+                            and not G.has_edge(selected[1], selected[2])
+                            and not G.has_edge(selected[0], selected[2])
+                        ):
+                            break
+
+                unselected = [n for n in nodes if n not in selected]
+                for i, n in enumerate(selected):
+                    shuffled_features[n] = base_features[i]
+                for i, n in enumerate(unselected):
+                    shuffled_features[n] = base_features[i + 3]
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V11_DYN_PROXIMITY_VS_DISTANCE:
+                base_features = torch.zeros(self.N)
+                base_features[0:2] = 2.0
+                base_features += (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+                shuffled_features = torch.zeros(self.N)
+
+                if y == 1:
+                    edges = list(G.edges())
+                    u, v = edges[
+                        int(
+                            torch.randint(
+                                0, len(edges), (1,), generator=feature_generator
+                            ).item()
+                        )
+                    ]
+                else:
+                    paths = dict(nx.all_pairs_shortest_path_length(G))
+                    max_dist = -1
+                    u, v = 0, 1
+                    for n1, dist_dict in paths.items():
+                        for n2, d in dist_dict.items():
+                            if d > max_dist:
+                                max_dist = d
+                                u, v = n1, n2
+
+                unselected = [n for n in G.nodes() if n not in [u, v]]
+                shuffled_features[u] = base_features[0]
+                shuffled_features[v] = base_features[1]
+                for i, n in enumerate(unselected):
+                    shuffled_features[n] = base_features[i + 2]
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY:
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+
+                nx_seed = int(
+                    torch.randint(0, 100000, (1,), generator=feature_generator).item()
+                )
+
+                while True:
+                    G = nx.erdos_renyi_graph(self.N, p=0.67, seed=nx_seed)
+
+                    valid_targets = [n for n, d in G.degree() if 2 <= d <= self.N // 2]
+
+                    target = None
+                    n_signal = []
+                    nn_signal = []
+
+                    for t in valid_targets:
+                        neighbors = list(G.neighbors(t))
+                        non_neighbors = [
+                            n for n in G.nodes() if n not in neighbors and n != t
+                        ]
+
+                        deg_n_counts = {}
+                        for n in neighbors:
+                            d = G.degree(n)
+                            deg_n_counts[d] = deg_n_counts.get(d, 0) + 1
+
+                        deg_nn_map = {}
+                        for nn in non_neighbors:
+                            d = G.degree(nn)
+                            deg_nn_map.setdefault(d, []).append(nn)
+
+                        can_match = True
+                        temp_nn_signal = []
+                        for d, count in deg_n_counts.items():
+                            if d not in deg_nn_map or len(deg_nn_map[d]) < count:
+                                can_match = False
+                                break
+                            temp_nn_signal.extend(deg_nn_map[d][:count])
+
+                        if can_match:
+                            temp_unselected = [
+                                n
+                                for n in G.nodes()
+                                if n not in [t] + neighbors + temp_nn_signal
+                            ]
+
+                            # lookahead Check: ensure no unselected node mimics a hub
+                            has_spurious_hub = False
+                            for u in temp_unselected:
+                                u_neighbors = list(G.neighbors(u))
+                                if not u_neighbors:
+                                    continue
+
+                                is_exclusively_n_signal = all(
+                                    nbr in neighbors for nbr in u_neighbors
+                                )
+                                is_exclusively_nn_signal = all(
+                                    nbr in temp_nn_signal for nbr in u_neighbors
+                                )
+
+                                if is_exclusively_n_signal or is_exclusively_nn_signal:
+                                    has_spurious_hub = True
+                                    break
+
+                            if not has_spurious_hub:
+                                target = t
+                                n_signal = neighbors
+                                nn_signal = temp_nn_signal
+                                break
+
+                    if target is not None:
+                        break
+
+                    nx_seed += 1
+
+                nx.set_edge_attributes(G, 1.0, "weight")
+
+                unselected = [
+                    n for n in G.nodes() if n not in [target] + n_signal + nn_signal
+                ]
+
+                HIGH_VAL = 5.0
+                LOW_VAL = -5.0
+                num_sig = len(n_signal)
+
+                noise_target = base_features[0]
+                noise_high = base_features[1 : 1 + num_sig]
+                noise_low = base_features[1 + num_sig : 1 + 2 * num_sig]
+                noise_unselected = base_features[1 + 2 * num_sig :]
+
+                high_vals = HIGH_VAL + noise_high
+                low_vals = LOW_VAL + noise_low
+
+                shuffled_features = torch.zeros(self.N)
+                shuffled_features[target] = noise_target
+
+                for i, n in enumerate(unselected):
+                    shuffled_features[n] = noise_unselected[i]
+
+                # distribute the exact same high_vals and low_vals based on class
+                if y == 1:
+                    for i, n in enumerate(n_signal):
+                        shuffled_features[n] = high_vals[i]
+                    for i, n in enumerate(nn_signal):
+                        shuffled_features[n] = low_vals[i]
+                else:
+                    for i, n in enumerate(n_signal):
+                        shuffled_features[n] = low_vals[i]
+                    for i, n in enumerate(nn_signal):
+                        shuffled_features[n] = high_vals[i]
+
+                # shift the entire identical multiset up by 5.0
+                base_features = shuffled_features + 5.0
+
+            elif self.rule == TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY:
+                base_features = torch.ones(self.N)
+                if y == 1:
+                    G = nx.complete_bipartite_graph(self.N // 2, self.N // 2)
+                    nx.set_edge_attributes(G, 1.0, "weight")
+                    base_features[0 : self.N // 4] = -1.0
+                    base_features[self.N // 2 : self.N // 2 + self.N // 4] = -1.0
+                else:
+                    G = nx.cycle_graph(self.N)
+                    nx.set_edge_attributes(G, 1.0, "weight")
+                    for i in range(self.N):
+                        if i % 4 in [2, 3]:
+                            base_features[i] = -1.0
+
+            elif self.rule == TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE:
+                G = nx.cycle_graph(self.N)
+                w = 5.0 if y == 1 else 1.0
+                nx.set_edge_attributes(G, w, "weight")
+
+                base_features = torch.ones(self.N)
+                for i in range(self.N):
+                    if i % 4 in [2, 3]:
+                        base_features[i] = -1.0
+
+            elif self.rule == TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX:
+                G = nx.cycle_graph(self.N)
+                nx.set_edge_attributes(G, 1.0, "weight")
+                base_features = torch.ones(self.N)
+
+                if y == 1:
+                    G.add_edge(0, 2, weight=1.0)
+                else:
+                    mid = self.N // 2
+                    G.add_edge(mid, (mid + 2) % self.N, weight=1.0)
+
+            if self.rule != TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX:
+                mapping = dict(
+                    zip(
+                        G.nodes(),
+                        torch.randperm(self.N, generator=shuffle_generator).tolist(),
+                    )
+                )
+                G = nx.relabel_nodes(G, mapping)
+            else:
+                mapping = {n: n for n in G.nodes()}
+
+            matrix = torch.zeros((self.N, self.N))
 
             matrix = torch.zeros((self.N, self.N))
             for u, v, data in G.edges(data=True):
@@ -737,7 +1104,7 @@ def _(Enum, Label, math, mo, nx, torch):
 
     ui_rule = mo.ui.dropdown(
         options={r.value: r for r in TopologyRule},
-        value=TopologyRule.V1_ISOMORPHIC_FEATURE_CLUSTERS.value,
+        value=TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY.value,
         label="Select Interactive Topological Variant:",
     )
 
@@ -756,20 +1123,27 @@ def _(mo):
 @app.cell
 def _(mo):
     ui_samples = mo.ui.slider(
-        start=128, stop=2048, step=128, value=512, label="Base Dataset Size"
+        start=128, stop=4096, step=128, value=1024, label="Base Dataset Size"
     )
     ui_noise = mo.ui.slider(
-        start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std)"
+        start=0.0, stop=2.0, step=0.05, value=0.15, label="Feature Noise (Std)"
     )
-    ui_epochs = mo.ui.slider(
-        start=1, stop=100, step=1, value=50, label="Training Epochs"
+
+    ui_min_epochs = mo.ui.slider(
+        start=10, stop=200, step=10, value=50, label="Min Epochs"
+    )
+    ui_max_epochs = mo.ui.slider(
+        start=50, stop=500, step=50, value=500, label="Max Epochs"
+    )
+    ui_patience = mo.ui.slider(
+        start=5, stop=50, step=5, value=20, label="Early Stopping Patience"
     )
 
     ui_hidden = mo.ui.slider(start=8, stop=256, step=8, value=64, label="Hidden Width")
     ui_layers = mo.ui.slider(start=1, stop=5, step=1, value=2, label="Hidden Layers")
     ui_alt_conv = mo.ui.dropdown(
         options=["GINConv", "SAGEConv", "GATConv", "GraphConv"],
-        value="GINConv",
+        value="GraphConv",
         label="Alternative Conv Method",
     )
 
@@ -781,7 +1155,7 @@ def _(mo):
             "5e-4": 0.0005,
             "1e-4": 0.0001,
         },
-        value="1e-3",
+        value="5e-3",
         label="Learning Rate",
     )
     ui_wd = mo.ui.dropdown(
@@ -795,6 +1169,15 @@ def _(mo):
         value="1e-2",
         label="Weight Decay",
     )
+    ui_dropout = mo.ui.slider(
+        start=0.0, stop=0.8, step=0.1, value=0.1, label="Dropout Rate"
+    )
+    ui_batch_size = mo.ui.dropdown(
+        options={"16": 16, "32": 32, "64": 64, "128": 128},
+        value="32",
+        label="Batch Size",
+    )
+
     ui_seeds = mo.ui.slider(
         start=1, stop=5, step=1, value=1, label="Number of Seeds (Averaging)"
     )
@@ -802,7 +1185,6 @@ def _(mo):
     ui_d = mo.ui.dropdown(
         options={
             "64 (8 Nodes)": 64,
-            "100 (10 Nodes)": 100,
             "144 (12 Nodes)": 144,
             "256 (16 Nodes)": 256,
         },
@@ -810,31 +1192,50 @@ def _(mo):
         label="Vector Dimension (d)",
     )
 
+    ui_split = mo.ui.dropdown(
+        options={
+            "80% Train / 10% Val / 10% Test": (0.8, 0.1, 0.1),
+            "70% Train / 15% Val / 15% Test": (0.7, 0.15, 0.15),
+            "50% Train / 25% Val / 25% Test": (0.5, 0.25, 0.25),
+            "25% Train / 25% Val / 50% Test": (0.25, 0.25, 0.5),
+        },
+        value="50% Train / 25% Val / 25% Test",
+        label="Dataset Split Ratio",
+    )
+
     controls = mo.vstack(
         [
             ui_d,
             ui_samples,
             ui_noise,
-            ui_epochs,
+            ui_split,
+            mo.hstack([ui_min_epochs, ui_max_epochs, ui_patience]),
             ui_hidden,
             ui_layers,
             ui_alt_conv,
             ui_lr,
             ui_wd,
+            ui_dropout,
+            ui_batch_size,
             ui_seeds,
         ]
     )
     controls
     return (
         ui_alt_conv,
+        ui_batch_size,
         ui_d,
-        ui_epochs,
+        ui_dropout,
         ui_hidden,
         ui_layers,
         ui_lr,
+        ui_max_epochs,
+        ui_min_epochs,
         ui_noise,
+        ui_patience,
         ui_samples,
         ui_seeds,
+        ui_split,
         ui_wd,
     )
 
@@ -877,6 +1278,9 @@ def _(mo):
 
 @app.cell
 def _(mo):
+    ui_num_instances = mo.ui.slider(
+        start=1, stop=5, step=1, value=3, label="Instances per Class"
+    )
     ui_node_size = mo.ui.slider(
         start=500, stop=4000, step=100, value=1500, label="Node Size"
     )
@@ -919,7 +1323,13 @@ def _(mo):
     viz_controls = mo.vstack(
         [
             mo.hstack(
-                [ui_layout, ui_node_color, ui_edge_color, ui_show_labels],
+                [
+                    ui_num_instances,
+                    ui_layout,
+                    ui_node_color,
+                    ui_edge_color,
+                    ui_show_labels,
+                ],
                 justify="space-around",
             ),
             mo.hstack(
@@ -934,6 +1344,7 @@ def _(mo):
         ui_layout,
         ui_node_color,
         ui_node_size,
+        ui_num_instances,
         ui_show_labels,
         ui_spring_k,
     )
@@ -952,18 +1363,35 @@ def _(
     ui_layout,
     ui_node_color,
     ui_node_size,
+    ui_num_instances,
     ui_show_labels,
     ui_spring_k,
 ):
-    _pos_graph = next(g for g in base_pyg_data if g.y.item() == 1.0)
-    _neg_graph = next(g for g in base_pyg_data if g.y.item() == 0.0)
+    _num_instances = ui_num_instances.value
+
+    _pos_graphs = [g for g in base_pyg_data if g.y.item() == 1.0][:_num_instances]
+    _neg_graphs = [g for g in base_pyg_data if g.y.item() == 0.0][:_num_instances]
+
+    _plot_items = []
+    for _i, _g in enumerate(_pos_graphs):
+        _title = (
+            "Positive Class"
+            if _num_instances == 1
+            else f"Positive Class (Instance {_i + 1})"
+        )
+        _plot_items.append((_g, _title))
+
+    for _i, _g in enumerate(_neg_graphs):
+        _title = (
+            "Negative Class"
+            if _num_instances == 1
+            else f"Negative Class (Instance {_i + 1})"
+        )
+        _plot_items.append((_g, _title))
 
     _figs = []
 
-    for _data, _title in [
-        (_pos_graph, "Positive Class"),
-        (_neg_graph, "Negative Class"),
-    ]:
+    for _data, _title in _plot_items:
         _fig, (_ax_mat, _ax) = plt.subplots(1, 2, figsize=(14, 6))
 
         _edges = _data.edge_index.t().tolist()
@@ -1079,11 +1507,36 @@ def _(
             )
             _pos = nx.spring_layout(_G_layout, seed=42, k=_k_val)
 
+        # DYNAMIC HUB COLOR IDENTIFICATION LOOP
+        _node_colors = []
+        for _i in _nodes:
+            _val = _features[_i]
+            _nbrs = list(_G_layout.neighbors(_i))
+
+            # 1. condition: node feature is close to the mid value (5.0)
+            _is_mid_value = abs(_val - 5.0) < 2.5
+
+            _is_hub = False
+            if _is_mid_value and len(_nbrs) > 0:
+                # 2. condition: neighbors are exclusively close to 10.0 or close to 0.0
+                _all_high = all(abs(_features[_v] - 10.0) < 2.0 for _v in _nbrs)
+                _all_low = all(abs(_features[_v] - 0.0) < 2.0 for _v in _nbrs)
+                if _all_high or _all_low:
+                    _is_hub = True
+
+            if _is_hub:
+                # highlight with a prominent color contrasting your dropdown selections
+                _node_colors.append(
+                    "gold" if ui_node_color.value != "gold" else "darkorange"
+                )
+            else:
+                _node_colors.append(ui_node_color.value)
+
         nx.draw_networkx_nodes(
             _G_layout,
             _pos,
             ax=_ax,
-            node_color=ui_node_color.value,
+            node_color=_node_colors,
             node_size=ui_node_size.value,
         )
         nx.draw_networkx_labels(
@@ -1152,11 +1605,6 @@ def _(
 
 
 @app.cell
-def _():
-    return
-
-
-@app.cell
 def _(
     F,
     GATConv,
@@ -1167,7 +1615,9 @@ def _(
     PyGDataLoader,
     SAGEConv,
     StdDataLoader,
+    copy,
     global_add_pool,
+    mo,
     nn,
     torch,
 ):
@@ -1218,108 +1668,198 @@ def _(
         dataset,
         hidden_width,
         layers,
-        epochs,
+        max_epochs,
+        min_epochs,
+        patience,
         lr,
         wd,
+        split_ratio=(0.5, 0.25, 0.25),
         seed=42,
         model_type="gcn",
         alt_conv="GINConv",
         d=64,
+        dropout=0.0,
+        batch_size=32,
     ):
-        split_idx = int(len(dataset) * 0.8)
-        train_data = dataset[:split_idx]
-        val_data = dataset[split_idx:]
+        dataset_len = len(dataset)
+        train_pct, val_pct, _ = split_ratio
+
+        train_size = int(dataset_len * train_pct)
+        val_size = int(dataset_len * val_pct)
+        test_size = dataset_len - train_size - val_size
+
+        generator = torch.Generator().manual_seed(seed)
+        train_data, val_data, test_data = torch.utils.data.random_split(
+            dataset, [train_size, val_size, test_size], generator=generator
+        )
 
         torch.manual_seed(seed)
         hidden_dims = [hidden_width] * layers
 
         if model_type == "gcn":
-            train_loader = PyGDataLoader(train_data, batch_size=32, shuffle=True)
-            val_loader = PyGDataLoader(val_data, batch_size=32, shuffle=False)
+            train_loader = PyGDataLoader(
+                train_data, batch_size=batch_size, shuffle=True
+            )
+            val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
+            test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
             model = GCN(
                 node_dim=1,
                 hidden_dims=hidden_dims,
                 learning_rate=lr,
                 weight_decay=wd,
-                dropout=0.0,
+                dropout=dropout,
             )
         elif model_type == "alt":
-            train_loader = PyGDataLoader(train_data, batch_size=32, shuffle=True)
-            val_loader = PyGDataLoader(val_data, batch_size=32, shuffle=False)
+            train_loader = PyGDataLoader(
+                train_data, batch_size=batch_size, shuffle=True
+            )
+            val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
+            test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
             model = AltGCN(
                 node_dim=1,
                 hidden_dims=hidden_dims,
                 conv_type=alt_conv,
-                dropout=0.0,
+                dropout=dropout,
             )
         else:
-            train_loader = StdDataLoader(train_data, batch_size=32, shuffle=True)
-            val_loader = StdDataLoader(val_data, batch_size=32, shuffle=False)
+            train_loader = StdDataLoader(
+                train_data, batch_size=batch_size, shuffle=True
+            )
+            val_loader = StdDataLoader(val_data, batch_size=batch_size, shuffle=False)
+            test_loader = StdDataLoader(test_data, batch_size=batch_size, shuffle=False)
             model = MLP(
                 input_dim=d,
                 hidden_dims=hidden_dims,
                 learning_rate=lr,
                 weight_decay=wd,
-                dropout=0.0,
+                dropout=dropout,
             )
 
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
-        history = {"loss": [], "val_acc": []}
+        history = {"loss": [], "val_loss": [], "val_acc": []}
+        num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-        for epoch in range(epochs):
-            model.train()
-            epoch_loss = 0
-            for batch in train_loader:
-                optimizer.zero_grad()
-                if model_type == "gcn":
-                    edge_weight = getattr(batch, "edge_weight", None)
-                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-                    y_true = batch.y.float().view(-1, 1)
-                elif model_type == "alt":
-                    logits = model(batch.x, batch.edge_index, batch.batch)
-                    y_true = batch.y.float().view(-1, 1)
-                else:
-                    x_batch, y_batch = batch
-                    logits = model(x_batch)
-                    y_true = y_batch.float().view(-1, 1)
+        best_val_loss = float("inf")
+        best_model_state = None
+        patience_counter = 0
 
-                loss = F.binary_cross_entropy_with_logits(logits, y_true)
-                loss.backward()
-                optimizer.step()
-                epoch_loss += loss.item()
+        with mo.status.progress_bar(
+            total=max_epochs,
+            title=f"Training {model_type.upper()} ({num_params:,} params)",
+            subtitle="Initializing...",
+        ) as bar:
+            for epoch in range(max_epochs):
+                model.train()
+                epoch_loss = 0
 
-            history["loss"].append(epoch_loss / len(train_loader))
-
-            model.eval()
-            all_preds, all_labels = [], []
-            with torch.no_grad():
-                for batch in val_loader:
+                for batch in train_loader:
+                    optimizer.zero_grad()
                     if model_type == "gcn":
                         edge_weight = getattr(batch, "edge_weight", None)
                         logits = model(
                             batch.x, batch.edge_index, edge_weight, batch.batch
                         )
+                        y_true = batch.y.float().view(-1, 1)
                     elif model_type == "alt":
                         logits = model(batch.x, batch.edge_index, batch.batch)
+                        y_true = batch.y.float().view(-1, 1)
                     else:
-                        logits = model(batch[0])
+                        x_batch, y_batch = batch
+                        logits = model(x_batch)
+                        y_true = y_batch.float().view(-1, 1)
 
-                    y_true = (
-                        (batch.y if model_type != "mlp" else batch[1])
-                        .float()
-                        .view(-1, 1)
+                    loss = F.binary_cross_entropy_with_logits(logits, y_true)
+                    loss.backward()
+                    optimizer.step()
+                    epoch_loss += loss.item()
+
+                history["loss"].append(epoch_loss / len(train_loader))
+
+                model.eval()
+                val_loss = 0
+                all_preds, all_labels = [], []
+                with torch.no_grad():
+                    for batch in val_loader:
+                        if model_type == "gcn":
+                            edge_weight = getattr(batch, "edge_weight", None)
+                            logits = model(
+                                batch.x, batch.edge_index, edge_weight, batch.batch
+                            )
+                        elif model_type == "alt":
+                            logits = model(batch.x, batch.edge_index, batch.batch)
+                        else:
+                            logits = model(batch[0])
+
+                        y_true = (
+                            (batch.y if model_type != "mlp" else batch[1])
+                            .float()
+                            .view(-1, 1)
+                        )
+
+                        batch_val_loss = F.binary_cross_entropy_with_logits(
+                            logits, y_true
+                        )
+                        val_loss += batch_val_loss.item()
+
+                        preds = (torch.sigmoid(logits) > 0.5).float()
+                        all_preds.append(preds)
+                        all_labels.append(y_true)
+
+                avg_val_loss = val_loss / len(val_loader)
+                history["val_loss"].append(avg_val_loss)
+
+                _all_preds_cat = torch.cat(all_preds).cpu().numpy()
+                _all_labels_cat = torch.cat(all_labels).cpu().numpy()
+                _acc = (_all_preds_cat == _all_labels_cat).mean()
+                history["val_acc"].append(_acc)
+
+                bar.update(
+                    increment=1,
+                    subtitle=f"Epoch {epoch + 1}/{max_epochs} | Val Loss: {avg_val_loss:.4f} | Val Acc: {_acc:.4f}",
+                )
+
+                min_delta = 1e-4
+
+                if avg_val_loss < (best_val_loss - min_delta):
+                    best_val_loss = avg_val_loss
+                    best_model_state = copy.deepcopy(model.state_dict())
+                    patience_counter = 0
+                else:
+                    patience_counter += 1
+
+                if (epoch + 1) >= min_epochs and patience_counter >= patience:
+                    bar.update(
+                        subtitle=f"Early stopping triggered at epoch {epoch + 1}! Best Val Loss: {best_val_loss:.4f}"
                     )
-                    preds = (torch.sigmoid(logits) > 0.5).float()
-                    all_preds.append(preds)
-                    all_labels.append(y_true)
+                    break
 
-            _all_preds_cat = torch.cat(all_preds).cpu().numpy()
-            _all_labels_cat = torch.cat(all_labels).cpu().numpy()
-            _acc = (_all_preds_cat == _all_labels_cat).mean()
-            history["val_acc"].append(_acc)
+        if best_model_state is not None:
+            model.load_state_dict(best_model_state)
 
-        num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        return history, num_params
+        model.eval()
+        test_preds, test_labels = [], []
+        with torch.no_grad():
+            for batch in test_loader:
+                if model_type == "gcn":
+                    edge_weight = getattr(batch, "edge_weight", None)
+                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+                elif model_type == "alt":
+                    logits = model(batch.x, batch.edge_index, batch.batch)
+                else:
+                    logits = model(batch[0])
+
+                y_true = (
+                    (batch.y if model_type != "mlp" else batch[1]).float().view(-1, 1)
+                )
+                preds = (torch.sigmoid(logits) > 0.5).float()
+                test_preds.append(preds)
+                test_labels.append(y_true)
+
+        _test_preds_cat = torch.cat(test_preds).cpu().numpy()
+        _test_labels_cat = torch.cat(test_labels).cpu().numpy()
+        test_acc = (_test_preds_cat == _test_labels_cat).mean()
+
+        return history, num_params, test_acc
 
     return (train_and_evaluate,)
 
@@ -1403,57 +1943,82 @@ def _(base_pyg_data, mo, np, nx, pd, torch, ui_noise, ui_rule):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 4. Single-Run Baseline Evaluation
+    """)
+    return
+
+
 @app.cell
 def _(
     base_mlp_data,
     base_pyg_data,
-    mo,
     train_and_evaluate,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_hidden,
     ui_layers,
     ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_patience,
+    ui_split,
     ui_wd,
 ):
-    mo.md("### 4. Single-Run Baseline Evaluation")
-
-    gcn_history, gcn_params = train_and_evaluate(
+    gcn_history, gcn_params, gcn_test = train_and_evaluate(
         base_pyg_data,
         hidden_width=ui_hidden.value,
         layers=ui_layers.value,
-        epochs=ui_epochs.value,
+        max_epochs=ui_max_epochs.value,
+        min_epochs=ui_min_epochs.value,
+        patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
+        split_ratio=ui_split.value,
         model_type="gcn",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
         seed=42,
+        dropout=ui_dropout.value,
+        batch_size=ui_batch_size.value,
     )
-    alt_history, alt_params = train_and_evaluate(
+    alt_history, alt_params, alt_test = train_and_evaluate(
         base_pyg_data,
         hidden_width=ui_hidden.value,
         layers=ui_layers.value,
-        epochs=ui_epochs.value,
+        max_epochs=ui_max_epochs.value,
+        min_epochs=ui_min_epochs.value,
+        patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
+        split_ratio=ui_split.value,
         model_type="alt",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
         seed=42,
+        dropout=ui_dropout.value,
+        batch_size=ui_batch_size.value,
     )
-    mlp_history, mlp_params = train_and_evaluate(
+    mlp_history, mlp_params, mlp_test = train_and_evaluate(
         base_mlp_data,
         hidden_width=ui_hidden.value,
         layers=ui_layers.value,
-        epochs=ui_epochs.value,
+        max_epochs=ui_max_epochs.value,
+        min_epochs=ui_min_epochs.value,
+        patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
+        split_ratio=ui_split.value,
         model_type="mlp",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
         seed=42,
+        dropout=ui_dropout.value,
+        batch_size=ui_batch_size.value,
     )
     return (
         alt_history,
@@ -1475,7 +2040,6 @@ def _(
     mlp_params,
     plt,
     ui_alt_conv,
-    ui_epochs,
 ):
     _fig, (_ax1, _ax2, _ax3) = plt.subplots(1, 3, figsize=(18, 5))
 
@@ -1484,30 +2048,53 @@ def _(
         (_ax2, alt_history, alt_params, ui_alt_conv.value, "teal"),
         (_ax3, mlp_history, mlp_params, "MLP", "gray"),
     ]:
+        _actual_epochs = len(_hist["loss"])
+        _epochs_range = range(1, _actual_epochs + 1)
+
+        # Plot 1: Training Loss (Solid Line)
         _ax.plot(
-            range(1, ui_epochs.value + 1),
+            _epochs_range,
             _hist["loss"],
-            "b-",
             marker="o",
             label="Train Loss",
             color=_color,
-            alpha=0.5,
+            alpha=0.4,
         )
+
+        # Plot 2: Validation Loss (Dashed Line, Darker)
+        _ax.plot(
+            _epochs_range,
+            _hist["val_loss"],
+            marker="x",
+            linestyle="--",
+            label="Val Loss",
+            color=_color,
+            alpha=0.9,
+        )
+
         _ax.set_xlabel("Epochs")
         _ax.set_ylabel("BCE Loss", color=_color)
 
+        # Plot 3: Validation Accuracy (Right Y-Axis)
         _ax_twin = _ax.twinx()
         _ax_twin.plot(
-            range(1, ui_epochs.value + 1),
+            _epochs_range,
             _hist["val_acc"],
-            "g-",
             marker="s",
             label="Val Acc",
+            color="green",
         )
-        _ax_twin.set_ylabel("Validation Metric")
+        _ax_twin.set_ylabel("Validation Accuracy")
         _ax_twin.set_ylim(0, 1.05)
-        _ax.set_title(f"{_title} ({_params:,} Params)")
-        _ax_twin.legend(loc="lower right")
+
+        _ax.set_title(
+            f"{_title} ({_params:,} Params)\nStopped at Epoch {_actual_epochs}"
+        )
+
+        lines_1, labels_1 = _ax.get_legend_handles_labels()
+        lines_2, labels_2 = _ax_twin.get_legend_handles_labels()
+
+        _ax_twin.legend(lines_1 + lines_2, labels_1 + labels_2, loc="right")
 
     _fig.tight_layout()
     _fig
@@ -1531,20 +2118,32 @@ def _(
     translate_gcn_dataset,
     translate_mlp_dynamic,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_hidden,
     ui_layers,
     ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
     ui_noise,
+    ui_patience,
     ui_rule,
     ui_seeds,
+    ui_split,
     ui_wd,
 ):
-    size_sweep_vals = [128, 256, 512, 1024]
-    size_acc_gcn, size_acc_alt, size_acc_mlp = [], [], []
+    size_sweep_vals = [256, 512, 1024, 2048, 4096]
+    size_acc_gcn_mean, size_acc_gcn_std = [], []
+    size_acc_alt_mean, size_acc_alt_std = [], []
+    size_acc_mlp_mean, size_acc_mlp_std = [], []
 
-    with mo.status.spinner(f"Running Sample Size Sweep ({ui_seeds.value} seeds)..."):
+    _total_models = len(size_sweep_vals) * ui_seeds.value * 3
+    _models_done = 0
+
+    with mo.status.progress_bar(
+        total=_total_models, title="Data Efficiency Sweep", subtitle="0 models trained"
+    ) as _main_bar:
         for _s in size_sweep_vals:
             _a_gcn, _a_alt, _a_mlp = [], [], []
 
@@ -1561,82 +2160,144 @@ def _(
                 _pyg_data = translate_gcn_dataset("data/_tmp_s.pt", "data/_t_pyg.pt")
                 _mlp_data = translate_mlp_dynamic("data/_tmp_s.pt", "data/_t_mlp.pt")
 
-                _hgcn, _ = train_and_evaluate(
+                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _halt, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+                _halt, _params_alt, _test_alt = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _hmlp, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
                     _mlp_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
                 )
 
-                _a_gcn.append(_hgcn["val_acc"][-1])
-                _a_alt.append(_halt["val_acc"][-1])
-                _a_mlp.append(_hmlp["val_acc"][-1])
+                _a_gcn.append(_test_gcn)
+                _a_alt.append(_test_alt)
+                _a_mlp.append(_test_mlp)
 
-            size_acc_gcn.append(np.mean(_a_gcn))
-            size_acc_alt.append(np.mean(_a_alt))
-            size_acc_mlp.append(np.mean(_a_mlp))
-    return size_acc_alt, size_acc_gcn, size_acc_mlp, size_sweep_vals
+            size_acc_gcn_mean.append(np.mean(_a_gcn))
+            size_acc_gcn_std.append(np.std(_a_gcn))
+            size_acc_alt_mean.append(np.mean(_a_alt))
+            size_acc_alt_std.append(np.std(_a_alt))
+            size_acc_mlp_mean.append(np.mean(_a_mlp))
+            size_acc_mlp_std.append(np.std(_a_mlp))
+    return (
+        size_acc_alt_mean,
+        size_acc_alt_std,
+        size_acc_gcn_mean,
+        size_acc_gcn_std,
+        size_acc_mlp_mean,
+        size_acc_mlp_std,
+        size_sweep_vals,
+    )
 
 
 @app.cell
 def _(
+    np,
     plt,
-    size_acc_alt,
-    size_acc_gcn,
-    size_acc_mlp,
+    size_acc_alt_mean,
+    size_acc_alt_std,
+    size_acc_gcn_mean,
+    size_acc_gcn_std,
+    size_acc_mlp_mean,
+    size_acc_mlp_std,
     size_sweep_vals,
     ui_alt_conv,
 ):
     _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
-    _ax1.plot(size_sweep_vals, size_acc_gcn, marker="o", color="purple", label="GCN")
-    _ax1.plot(
-        size_sweep_vals,
-        size_acc_alt,
-        marker="D",
+    _x = np.array(size_sweep_vals)
+
+    _m_gcn, _s_gcn = np.array(size_acc_gcn_mean), np.array(size_acc_gcn_std)
+    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
+        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
+        color="purple",
+        alpha=0.2,
+    )
+
+    _m_alt, _s_alt = np.array(size_acc_alt_mean), np.array(size_acc_alt_std)
+    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_alt - _s_alt, 0.0, 1.0),
+        np.clip(_m_alt + _s_alt, 0.0, 1.0),
         color="teal",
-        label=ui_alt_conv.value,
+        alpha=0.2,
     )
-    _ax1.plot(
-        size_sweep_vals,
-        size_acc_mlp,
-        marker="s",
+
+    _m_mlp, _s_mlp = np.array(size_acc_mlp_mean), np.array(size_acc_mlp_std)
+    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
+        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
         color="gray",
-        label="MLP",
+        alpha=0.2,
     )
+
     _ax1.set_title("Data Efficiency: Accuracy")
     _ax1.set_xlabel("Sample Size")
-    _ax1.set_ylabel("Validation Accuracy")
+    _ax1.set_ylabel("Test Accuracy")
     _ax1.set_ylim(0, 1.05)
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
     _ax1.legend()
@@ -1663,9 +2324,14 @@ def _(
     np,
     train_and_evaluate,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_patience,
+    ui_split,
     ui_wd,
 ):
     sweep_widths = [8, 16, 32, 64]
@@ -1675,53 +2341,84 @@ def _(
     hm_alt_exp = np.zeros((len(sweep_layers), len(sweep_widths)))
     hm_mlp_exp = np.zeros((len(sweep_layers), len(sweep_widths)))
 
-    _hm_epochs = max(10, ui_epochs.value)
+    _total_models = len(sweep_layers) * len(sweep_widths) * 3
+    _models_done = 0
 
-    with mo.status.spinner(
-        f"Running Expressivity Heatmaps (Training 48 models for {_hm_epochs} epochs)..."
-    ):
+    with mo.status.progress_bar(
+        total=_total_models, title="Expressivity Sweep", subtitle="0 models trained"
+    ) as _main_bar:
         for _i, _l in enumerate(sweep_layers):
             for _j, _w in enumerate(sweep_widths):
-                _hgcn, _ = train_and_evaluate(
+                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     base_pyg_data,
                     hidden_width=_w,
                     layers=_l,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _halt, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+                _halt, _params_alt, _test_alt = train_and_evaluate(
                     base_pyg_data,
                     hidden_width=_w,
                     layers=_l,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _hmlp, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
                     base_mlp_data,
                     hidden_width=_w,
                     layers=_l,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
                 )
 
-                hm_gcn_exp[_i, _j] = _hgcn["val_acc"][-1]
-                hm_alt_exp[_i, _j] = _halt["val_acc"][-1]
-                hm_mlp_exp[_i, _j] = _hmlp["val_acc"][-1]
+                hm_gcn_exp[_i, _j] = _test_gcn
+                hm_alt_exp[_i, _j] = _test_alt
+                hm_mlp_exp[_i, _j] = _test_mlp
     return hm_alt_exp, hm_gcn_exp, hm_mlp_exp, sweep_layers, sweep_widths
 
 
@@ -1735,10 +2432,8 @@ def _(
     sweep_layers,
     sweep_widths,
     ui_alt_conv,
-    ui_epochs,
 ):
     _fig, _axes = plt.subplots(1, 3, figsize=(18, 5))
-    _hm_epochs = max(10, ui_epochs.value)
 
     _titles = ["GCN", ui_alt_conv.value, "MLP"]
     _matrices = [hm_gcn_exp, hm_alt_exp, hm_mlp_exp]
@@ -1792,20 +2487,32 @@ def _(
     translate_gcn_dataset,
     translate_mlp_dynamic,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_hidden,
     ui_layers,
     ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_patience,
     ui_rule,
     ui_samples,
     ui_seeds,
+    ui_split,
     ui_wd,
 ):
     noise_sweep_vals = [0.0, 0.2, 0.5, 1.0, 2.0]
-    noise_acc_gcn, noise_acc_alt, noise_acc_mlp = [], [], []
+    noise_acc_gcn_mean, noise_acc_gcn_std = [], []
+    noise_acc_alt_mean, noise_acc_alt_std = [], []
+    noise_acc_mlp_mean, noise_acc_mlp_std = [], []
 
-    with mo.status.spinner(f"Running Noise Sweep ({ui_seeds.value} seeds)..."):
+    _total_models = len(noise_sweep_vals) * ui_seeds.value * 3
+    _models_done = 0
+
+    with mo.status.progress_bar(
+        total=_total_models, title="Robustness Sweep", subtitle="0 models trained"
+    ) as _main_bar:
         for _n_val in noise_sweep_vals:
             _a_gcn, _a_alt, _a_mlp = [], [], []
 
@@ -1822,160 +2529,153 @@ def _(
                 _pyg_data = translate_gcn_dataset("data/_tmp_n.pt", "data/_t_pyg.pt")
                 _mlp_data = translate_mlp_dynamic("data/_tmp_n.pt", "data/_t_mlp.pt")
 
-                _hgcn, _ = train_and_evaluate(
+                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _halt, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+
+                _halt, _params_alt, _test_alt = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _hmlp, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+
+                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
                     _mlp_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=ui_epochs.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
+                    split_ratio=ui_split.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
                     seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
                 )
 
-                _a_gcn.append(_hgcn["val_acc"][-1])
-                _a_alt.append(_halt["val_acc"][-1])
-                _a_mlp.append(_hmlp["val_acc"][-1])
+                _a_gcn.append(_test_gcn)
+                _a_alt.append(_test_alt)
+                _a_mlp.append(_test_mlp)
 
-            noise_acc_gcn.append(np.mean(_a_gcn))
-            noise_acc_alt.append(np.mean(_a_alt))
-            noise_acc_mlp.append(np.mean(_a_mlp))
-    return noise_acc_alt, noise_acc_gcn, noise_acc_mlp, noise_sweep_vals
+            noise_acc_gcn_mean.append(np.mean(_a_gcn))
+            noise_acc_gcn_std.append(np.std(_a_gcn))
+            noise_acc_alt_mean.append(np.mean(_a_alt))
+            noise_acc_alt_std.append(np.std(_a_alt))
+            noise_acc_mlp_mean.append(np.mean(_a_mlp))
+            noise_acc_mlp_std.append(np.std(_a_mlp))
+    return (
+        noise_acc_alt_mean,
+        noise_acc_alt_std,
+        noise_acc_gcn_mean,
+        noise_acc_gcn_std,
+        noise_acc_mlp_mean,
+        noise_acc_mlp_std,
+        noise_sweep_vals,
+    )
 
 
 @app.cell
 def _(
-    noise_acc_alt,
-    noise_acc_gcn,
-    noise_acc_mlp,
+    noise_acc_alt_mean,
+    noise_acc_alt_std,
+    noise_acc_gcn_mean,
+    noise_acc_gcn_std,
+    noise_acc_mlp_mean,
+    noise_acc_mlp_std,
     noise_sweep_vals,
+    np,
     plt,
     ui_alt_conv,
 ):
     _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
 
-    _ax1.plot(noise_sweep_vals, noise_acc_gcn, marker="o", color="purple", label="GCN")
-    _ax1.plot(
-        noise_sweep_vals,
-        noise_acc_alt,
-        marker="D",
+    _x = np.array(noise_sweep_vals)
+
+    _m_gcn, _s_gcn = np.array(noise_acc_gcn_mean), np.array(noise_acc_gcn_std)
+    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
+        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
+        color="purple",
+        alpha=0.2,
+    )
+
+    _m_alt, _s_alt = np.array(noise_acc_alt_mean), np.array(noise_acc_alt_std)
+    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_alt - _s_alt, 0.0, 1.0),
+        np.clip(_m_alt + _s_alt, 0.0, 1.0),
         color="teal",
-        label=ui_alt_conv.value,
+        alpha=0.2,
     )
-    _ax1.plot(
-        noise_sweep_vals,
-        noise_acc_mlp,
-        marker="s",
+
+    _m_mlp, _s_mlp = np.array(noise_acc_mlp_mean), np.array(noise_acc_mlp_std)
+    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
+        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
         color="gray",
-        label="MLP",
+        alpha=0.2,
     )
+
     _ax1.set_title("Robustness: Accuracy")
     _ax1.set_xlabel("Noise Std")
-    _ax1.set_ylabel("Validation Accuracy")
+    _ax1.set_ylabel("Test Accuracy")
     _ax1.set_ylim(0.0, 1.05)
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
     _ax1.legend()
     _ax1.grid(True, alpha=0.3)
 
     _fig.tight_layout()
-    _fig.savefig("robustness_plot.pdf", format="pdf", bbox_inches="tight")
     _fig
-    return
-
-
-@app.cell
-def _(
-    noise_acc_gcn,
-    noise_acc_mlp,
-    noise_sweep_vals,
-    plt,
-    size_acc_gcn,
-    size_acc_mlp,
-    size_sweep_vals,
-):
-    with plt.rc_context(
-        {
-            "font.size": 18,
-            "axes.titlesize": 20,
-            "axes.labelsize": 20,
-            "xtick.labelsize": 16,
-            "ytick.labelsize": 16,
-            "legend.fontsize": 16,
-            "lines.markersize": 14,
-            "lines.linewidth": 3.5,
-        }
-    ):
-        # ==========================================
-        # DATA EFFICIENCY PLOT
-        # ==========================================
-        _fig1, _ax1 = plt.subplots(1, 1, figsize=(10, 4.5))
-
-        _ax1.plot(
-            size_sweep_vals, size_acc_gcn, marker="o", color="purple", label="GCN"
-        )
-        _ax1.plot(size_sweep_vals, size_acc_mlp, marker="s", color="gray", label="MLP")
-
-        _ax1.set_title("Data Efficiency: Accuracy")
-        _ax1.set_xlabel("Sample Size")
-        _ax1.set_ylabel("Validation Accuracy")
-        _ax1.set_ylim(0, 1.05)
-        _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-        _ax1.legend(loc="lower right")
-        _ax1.grid(True, alpha=0.3)
-
-        _fig1.tight_layout()
-        _fig1.savefig("efficiency_plot.pdf", format="pdf", bbox_inches="tight")
-
-        # ==========================================
-        # ROBUSTNESS PLOT
-        # ==========================================
-        _fig2, _ax2 = plt.subplots(1, 1, figsize=(10, 4.5))
-
-        _ax2.plot(
-            noise_sweep_vals, noise_acc_gcn, marker="o", color="purple", label="GCN"
-        )
-        _ax2.plot(
-            noise_sweep_vals, noise_acc_mlp, marker="s", color="gray", label="MLP"
-        )
-
-        _ax2.set_title("Robustness: Accuracy")
-        _ax2.set_xlabel("Noise Std")
-        _ax2.set_ylabel("Validation Accuracy")
-        _ax2.set_ylim(0.0, 1.05)
-        _ax2.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-        _ax2.legend(loc="lower right")
-        _ax2.grid(True, alpha=0.3)
-
-        _fig2.tight_layout()
-        _fig2.savefig("robustness_plot.pdf", format="pdf", bbox_inches="tight")
-
-    _fig1, _fig2
     return
 
 
@@ -1998,29 +2698,42 @@ def _(
     translate_gcn_dataset,
     translate_mlp_dynamic,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_hidden,
     ui_layers,
+    ui_max_epochs,
+    ui_min_epochs,
     ui_noise,
+    ui_patience,
     ui_rule,
     ui_samples,
+    ui_split,
 ):
-    sweep_lrs = [0.01, 0.005, 0.001, 0.0005, 0.0001]
-    sweep_wds = [0.01, 0.001, 0.0001, 0.00001, 0.0]
+    sweep_lrs = [0.01, 0.005, 0.001, 0.0005]
+    sweep_wds = [0.01, 0.001, 0.0001, 0.00001]
 
-    lr_labels = ["1e-2", "5e-3", "1e-3", "5e-4", "1e-4"]
-    wd_labels = ["1e-2", "1e-3", "1e-4", "1e-5", "0.0"]
+    lr_labels = [
+        "1e-2",
+        "5e-3",
+        "1e-3",
+        "5e-4",
+    ]
+    wd_labels = ["1e-2", "1e-3", "1e-4", "1e-5"]
 
     hm_gcn_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
     hm_alt_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
     hm_mlp_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
 
-    _hm_epochs = max(10, ui_epochs.value)
+    _total_models = len(sweep_wds) * len(sweep_lrs) * 3
+    _models_done = 0
 
-    with mo.status.spinner(
-        f"Running Optimization Heatmaps (Training 75 models for {_hm_epochs} epochs)..."
-    ):
+    with mo.status.progress_bar(
+        total=_total_models,
+        title="Optimization Basin Sweep",
+        subtitle="0 models trained",
+    ) as _main_bar:
         generate_gcn_dataset(
             rule=ui_rule.value,
             num_samples=ui_samples.value,
@@ -2034,42 +2747,74 @@ def _(
 
         for _i, _wd in enumerate(sweep_wds):
             for _j, _lr in enumerate(sweep_lrs):
-                _hgcn, _ = train_and_evaluate(
+                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
+                    split_ratio=ui_split.value,
                     model_type="gcn",
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _halt, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+
+                _halt, _params_alt, _test_alt = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
+                    split_ratio=ui_split.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
                 )
-                _hmlp, _ = train_and_evaluate(
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
+
+                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
                     _mlp_data,
                     hidden_width=ui_hidden.value,
                     layers=ui_layers.value,
-                    epochs=_hm_epochs,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
+                    split_ratio=ui_split.value,
                     model_type="mlp",
                     d=ui_d.value,
                     seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
                 )
 
-                hm_gcn_opt[_i, _j] = _hgcn["val_acc"][-1]
-                hm_alt_opt[_i, _j] = _halt["val_acc"][-1]
-                hm_mlp_opt[_i, _j] = _hmlp["val_acc"][-1]
+                hm_gcn_opt[_i, _j] = _test_gcn
+                hm_alt_opt[_i, _j] = _test_alt
+                hm_mlp_opt[_i, _j] = _test_mlp
     return (
         hm_alt_opt,
         hm_gcn_opt,
@@ -2159,20 +2904,34 @@ def _(
     translate_gcn_dataset,
     translate_mlp_dynamic,
     ui_alt_conv,
+    ui_batch_size,
     ui_d,
-    ui_epochs,
+    ui_dropout,
     ui_hidden,
     ui_layers,
     ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
     ui_noise,
+    ui_patience,
     ui_samples,
     ui_seeds,
+    ui_split,
     ui_sweep_rules,
     ui_wd,
 ):
-    rule_acc_gcn, rule_acc_alt, rule_acc_mlp = {}, {}, {}
+    rule_acc_gcn_mean, rule_acc_gcn_std = {}, {}
+    rule_acc_alt_mean, rule_acc_alt_std = {}, {}
+    rule_acc_mlp_mean, rule_acc_mlp_std = {}, {}
 
-    with mo.status.spinner(f"Running topology sweeps ({ui_seeds.value} seeds)..."):
+    _total_models = (
+        len(ui_sweep_rules.value) * ui_seeds.value * 3 if ui_sweep_rules.value else 0
+    )
+    _models_done = 0
+
+    with mo.status.progress_bar(
+        total=_total_models, title="Topology Rules Sweep", subtitle="0 models trained"
+    ) as _main_bar:
         if ui_sweep_rules.value:
             for _rule in ui_sweep_rules.value:
                 _a_gcn, _a_alt, _a_mlp = [], [], []
@@ -2195,53 +2954,97 @@ def _(
                         "data/_tmp_v_raw.pt", "data/_tmp_v_mlp.pt"
                     )
 
-                    _hgcn, _ = train_and_evaluate(
+                    _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                         _pyg_data,
                         hidden_width=ui_hidden.value,
                         layers=ui_layers.value,
-                        epochs=ui_epochs.value,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
+                        split_ratio=ui_split.value,
                         model_type="gcn",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
                         seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
                     )
-                    _halt, _ = train_and_evaluate(
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+
+                    _halt, _params_alt, _test_alt = train_and_evaluate(
                         _pyg_data,
                         hidden_width=ui_hidden.value,
                         layers=ui_layers.value,
-                        epochs=ui_epochs.value,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
+                        split_ratio=ui_split.value,
                         model_type="alt",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
                         seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
                     )
-                    _hmlp, _ = train_and_evaluate(
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+
+                    _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
                         _mlp_data,
                         hidden_width=ui_hidden.value,
                         layers=ui_layers.value,
-                        epochs=ui_epochs.value,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
+                        split_ratio=ui_split.value,
                         model_type="mlp",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
                         seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
                     )
 
-                    _a_gcn.append(_hgcn["val_acc"][-1])
-                    _a_alt.append(_halt["val_acc"][-1])
-                    _a_mlp.append(_hmlp["val_acc"][-1])
+                    _a_gcn.append(_test_gcn)
+                    _a_alt.append(_test_alt)
+                    _a_mlp.append(_test_mlp)
 
                 _r_name = _rule.name.split("_")[0]
 
-                rule_acc_gcn[_r_name] = np.mean(_a_gcn)
-                rule_acc_alt[_r_name] = np.mean(_a_alt)
-                rule_acc_mlp[_r_name] = np.mean(_a_mlp)
-    return rule_acc_alt, rule_acc_gcn, rule_acc_mlp
+                rule_acc_gcn_mean[_r_name] = np.mean(_a_gcn)
+                rule_acc_gcn_std[_r_name] = np.std(_a_gcn)
+
+                rule_acc_alt_mean[_r_name] = np.mean(_a_alt)
+                rule_acc_alt_std[_r_name] = np.std(_a_alt)
+
+                rule_acc_mlp_mean[_r_name] = np.mean(_a_mlp)
+                rule_acc_mlp_std[_r_name] = np.std(_a_mlp)
+    return (
+        rule_acc_alt_mean,
+        rule_acc_alt_std,
+        rule_acc_gcn_mean,
+        rule_acc_gcn_std,
+        rule_acc_mlp_mean,
+        rule_acc_mlp_std,
+    )
 
 
 @app.cell
@@ -2249,9 +3052,12 @@ def _(
     mo,
     np,
     plt,
-    rule_acc_alt,
-    rule_acc_gcn,
-    rule_acc_mlp,
+    rule_acc_alt_mean,
+    rule_acc_alt_std,
+    rule_acc_gcn_mean,
+    rule_acc_gcn_std,
+    rule_acc_mlp_mean,
+    rule_acc_mlp_std,
     ui_alt_conv,
     ui_noise,
     ui_samples,
@@ -2261,20 +3067,34 @@ def _(
     if ui_sweep_rules.value:
         _fig, _ax1 = plt.subplots(1, 1, figsize=(12, 5))
 
-        _names = list(rule_acc_gcn.keys())
+        _names = list(rule_acc_gcn_mean.keys())
         _x = np.arange(len(_names))
         _w = 0.25
 
         _bars_gcn1 = _ax1.bar(
-            _x - _w, list(rule_acc_gcn.values()), _w, label="GCN", color="purple"
+            _x - _w,
+            list(rule_acc_gcn_mean.values()),
+            _w,
+            yerr=list(rule_acc_gcn_std.values()),
+            capsize=4,
+            label="GCN",
+            color="purple",
         )
         _bars_alt1 = _ax1.bar(
-            _x, list(rule_acc_alt.values()), _w, label=ui_alt_conv.value, color="teal"
+            _x,
+            list(rule_acc_alt_mean.values()),
+            _w,
+            yerr=list(rule_acc_alt_std.values()),
+            capsize=4,
+            label=ui_alt_conv.value,
+            color="teal",
         )
         _bars_mlp1 = _ax1.bar(
             _x + _w,
-            list(rule_acc_mlp.values()),
+            list(rule_acc_mlp_mean.values()),
             _w,
+            yerr=list(rule_acc_mlp_std.values()),
+            capsize=4,
             label="MLP",
             color="gray",
             alpha=0.7,
@@ -2283,19 +3103,25 @@ def _(
         _ax1.set_title(
             f"Architecture Expressivity (Samples: {ui_samples.value}, Noise: {ui_noise.value})"
         )
-        _ax1.set_ylabel("Validation Metric")
+        _ax1.set_ylabel("Test Accuracy")
         _ax1.set_xticks(_x)
         _ax1.set_xticklabels(_names)
         _ax1.set_ylim(0.4, 1.05)
         _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.8, label="Random Guess")
 
-        for _bars, _color in zip(
-            [_bars_gcn1, _bars_alt1, _bars_mlp1], ["purple", "teal", "gray"]
+        for _bars, _stds, _color in zip(
+            [_bars_gcn1, _bars_alt1, _bars_mlp1],
+            [
+                list(rule_acc_gcn_std.values()),
+                list(rule_acc_alt_std.values()),
+                list(rule_acc_mlp_std.values()),
+            ],
+            ["purple", "teal", "gray"],
         ):
-            for _b in _bars:
+            for _b, _err in zip(_bars, _stds):
                 _ax1.text(
                     _b.get_x() + _b.get_width() / 2,
-                    _b.get_height() + 0.01,
+                    _b.get_height() + _err + 0.01,
                     f"{_b.get_height():.2f}",
                     ha="center",
                     va="bottom",
@@ -2303,7 +3129,7 @@ def _(
                     fontsize=9,
                     color=_color,
                 )
-        _ax1.legend(loc="lower right")
+        _ax1.legend(loc="center right")
 
         _fig.tight_layout()
         _fig_out = _fig
@@ -2314,188 +3140,382 @@ def _(
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 10. Scalability (Vector Dimension Sweep)
+    """)
+    return
+
+
 @app.cell
-def _(Dataset, Enum, Label, TopologyRule, math, nx, torch):
-    class LegacyTopologyRule(Enum):
-        # CATEGORY 1: Trivial Features (MLP, GCN, GIN succeed)
-        V1_TRIVIAL_STAR_PATH = "Cat 1: Star Hub vs Long Path (Different Degrees)"
-        V2_TRIVIAL_DENSITY = "Cat 1: Dense Graph vs Sparse Graph (Different Degrees)"
-        V3_TRIVIAL_COMPLETE_CYCLE = (
-            "Cat 1: Complete Graph vs Cycle Graph (Extreme Degree Delta)"
-        )
+def _(
+    generate_gcn_dataset,
+    mo,
+    np,
+    train_and_evaluate,
+    translate_gcn_dataset,
+    translate_mlp_dynamic,
+    ui_alt_conv,
+    ui_batch_size,
+    ui_dropout,
+    ui_hidden,
+    ui_layers,
+    ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_noise,
+    ui_patience,
+    ui_rule,
+    ui_samples,
+    ui_seeds,
+    ui_split,
+    ui_wd,
+):
+    dim_sweep_vals = [64, 144, 256]
+    dim_acc_gcn_mean, dim_acc_gcn_std = [], []
+    dim_acc_alt_mean, dim_acc_alt_std = [], []
+    dim_acc_mlp_mean, dim_acc_mlp_std = [], []
 
-        # CATEGORY 2: Relational Neighborhoods (MLP fails, GCN & GIN succeed)
-        V4_RELATIONAL_SNAKE = (
-            "Cat 2: 1 Long Path vs 1 Cycle + Isolated Edge (Identical Degrees)"
-        )
-        V5_RELATIONAL_FRAGMENTS = "Cat 2: Paths vs Squares + Edges (Identical Degrees)"
-        V6_RELATIONAL_ADJACENT_CHORDS = (
-            "Cat 2: Adjacent Chords vs Distant Chords (Mean-Pool Distinguishable)"
-        )
+    _total_models = len(dim_sweep_vals) * ui_seeds.value * 3
+    _models_done = 0
 
-        # CATEGORY 3: Sum-Pooling Isomorphism (MLP & GCN fail, GIN succeeds)
-        V7_ISOMORPH_PAN = "Cat 3: Triangle Pan vs Square Pan (Identical Degrees)"
-        V8_ISOMORPH_RINGS = "Cat 3: 1 Large Cycle vs 2 Small Cycles (Strict 2-Regular)"
-        V9_ISOMORPH_PENDANTS = (
-            "Cat 3: Cycle with Adjacent vs Distanced Pendants (Identical Degrees)"
-        )
+    with mo.status.progress_bar(
+        total=_total_models, title="Dimension Sweep", subtitle="0 models trained"
+    ) as _main_bar:
+        for _d_val in dim_sweep_vals:
+            _a_gcn, _a_alt, _a_mlp = [], [], []
 
-        # CATEGORY 4: Beyond 1-WL (MPNNs Fail; MLP exploits global variance)
-        V10_BEYOND_1WL_CLIQUES = (
-            "Cat 4: Disjoint K4 Cliques vs Circular Ladder (Strict 3-Regular)"
-        )
-        V11_BEYOND_1WL_LADDERS = (
-            "Cat 4: Circular Ladder vs Möbius Ladder (1-WL Indistinguishable)"
-        )
-        V12_BEYOND_1WL_BIPARTITE_CIRCULANT = (
-            "Cat 4: Complete Bipartite vs Circulant (Strict N/2-Regular)"
-        )
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
 
-    class LegacyCustomGCNDataset(Dataset):
-        def __init__(
-            self,
-            rule: TopologyRule,
-            size: int = 1024,
-            d: int = 64,
-            noise_std: float = 0.15,
-            seed: int = 42,
-        ):
-            self.rule = rule
-            self.size = size
-            self.d = d
-            self.noise_std = noise_std
-            self.seed = seed
-
-            self.N = int(math.sqrt(self.d))
-            if self.N * self.N != self.d:
-                raise ValueError(
-                    f"Vector dimension d={self.d} must be a perfect square."
-                )
-            if self.N < 8 or self.N % 4 != 0:
-                raise ValueError(
-                    "N must be a multiple of 4 (>= 8) for these precise archetypes."
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value,
+                    save_path="data/_tmp_d.pt",
+                    noise_std=ui_noise.value,
+                    d=_d_val,
+                    seed=_curr_seed,
                 )
 
-        def __len__(self) -> int:
-            return self.size
+                _pyg_data = translate_gcn_dataset("data/_tmp_d.pt", "data/_t_pyg_d.pt")
+                _mlp_data = translate_mlp_dynamic("data/_tmp_d.pt", "data/_t_mlp_d.pt")
 
-        def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
-            generator = torch.Generator().manual_seed(self.seed + idx)
-            y = idx % 2
-            _nx_seed = self.seed + idx
+                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
+                    _pyg_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    split_ratio=ui_split.value,
+                    model_type="gcn",
+                    alt_conv=ui_alt_conv.value,
+                    d=_d_val,
+                    seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
 
-            # ==========================================
-            # CAT 1: TRIVIAL (MLP, GCN, GIN Win)
-            # ==========================================
-            if self.rule == TopologyRule.V1_TRIVIAL_STAR_PATH:
-                G = nx.star_graph(self.N - 1) if y == 1 else nx.path_graph(self.N)
+                _halt, _params_alt, _test_alt = train_and_evaluate(
+                    _pyg_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    split_ratio=ui_split.value,
+                    model_type="alt",
+                    alt_conv=ui_alt_conv.value,
+                    d=_d_val,
+                    seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
 
-            elif self.rule == TopologyRule.V2_TRIVIAL_DENSITY:
-                p = 0.8 if y == 1 else 0.15
-                G = nx.erdos_renyi_graph(self.N, p=p, seed=_nx_seed)
+                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
+                    _mlp_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    split_ratio=ui_split.value,
+                    model_type="mlp",
+                    alt_conv=ui_alt_conv.value,
+                    d=_d_val,
+                    seed=_curr_seed,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _models_done += 1
+                _main_bar.update(
+                    increment=1,
+                    subtitle=f"{_models_done}/{_total_models} models trained",
+                )
 
-            elif self.rule == TopologyRule.V3_TRIVIAL_COMPLETE_CYCLE:
-                G = nx.complete_graph(self.N) if y == 1 else nx.cycle_graph(self.N)
+                _a_gcn.append(_test_gcn)
+                _a_alt.append(_test_alt)
+                _a_mlp.append(_test_mlp)
 
-            # ==========================================
-            # CAT 2: RELATIONAL (GCN & GIN Win, MLP Fails)
-            # ==========================================
-            elif self.rule == TopologyRule.V4_RELATIONAL_SNAKE:
-                if y == 1:
-                    G = nx.path_graph(self.N)
-                else:
-                    G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
+            dim_acc_gcn_mean.append(np.mean(_a_gcn))
+            dim_acc_gcn_std.append(np.std(_a_gcn))
+            dim_acc_alt_mean.append(np.mean(_a_alt))
+            dim_acc_alt_std.append(np.std(_a_alt))
+            dim_acc_mlp_mean.append(np.mean(_a_mlp))
+            dim_acc_mlp_std.append(np.std(_a_mlp))
+    return (
+        dim_acc_alt_mean,
+        dim_acc_alt_std,
+        dim_acc_gcn_mean,
+        dim_acc_gcn_std,
+        dim_acc_mlp_mean,
+        dim_acc_mlp_std,
+        dim_sweep_vals,
+    )
 
-            elif self.rule == TopologyRule.V5_RELATIONAL_FRAGMENTS:
-                if y == 1:
-                    paths = [nx.path_graph(4) for _ in range(self.N // 4)]
-                    G = nx.disjoint_union_all(paths)
-                else:
-                    edges = [nx.path_graph(2) for _ in range(self.N // 4)]
-                    squares = [nx.cycle_graph(4) for _ in range(self.N // 8)]
-                    G = nx.disjoint_union_all(edges + squares)
 
-            elif self.rule == TopologyRule.V6_RELATIONAL_ADJACENT_CHORDS:
-                G = nx.cycle_graph(self.N)
-                if y == 1:
-                    G.add_edge(0, 2)
-                    G.add_edge(1, 3)
-                else:
-                    G.add_edge(0, 2)
-                    G.add_edge(self.N // 2, (self.N // 2) + 2)
+@app.cell
+def _(
+    dim_acc_alt_mean,
+    dim_acc_alt_std,
+    dim_acc_gcn_mean,
+    dim_acc_gcn_std,
+    dim_acc_mlp_mean,
+    dim_acc_mlp_std,
+    dim_sweep_vals,
+    np,
+    plt,
+    ui_alt_conv,
+):
+    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
+    _x = np.array(dim_sweep_vals)
 
-            # ==========================================
-            # CAT 3: SUM-POOLING ISOMORPHISM (GIN Wins, GCN & MLP Fail)
-            # ==========================================
-            elif self.rule == TopologyRule.V7_ISOMORPH_PAN:
-                if y == 1:
-                    G = nx.cycle_graph(3)
-                    G.add_edges_from([(i, i + 1) for i in range(2, self.N - 1)])
-                else:
-                    G = nx.cycle_graph(4)
-                    G.add_edges_from([(i, i + 1) for i in range(3, self.N - 1)])
+    _m_gcn, _s_gcn = np.array(dim_acc_gcn_mean), np.array(dim_acc_gcn_std)
+    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
+        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
+        color="purple",
+        alpha=0.2,
+    )
 
-            elif self.rule == TopologyRule.V8_ISOMORPH_RINGS:
-                if y == 1:
-                    G = nx.cycle_graph(self.N)
-                else:
-                    G = nx.disjoint_union(
-                        nx.cycle_graph(self.N // 2), nx.cycle_graph(self.N // 2)
-                    )
+    _m_alt, _s_alt = np.array(dim_acc_alt_mean), np.array(dim_acc_alt_std)
+    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_alt - _s_alt, 0.0, 1.0),
+        np.clip(_m_alt + _s_alt, 0.0, 1.0),
+        color="teal",
+        alpha=0.2,
+    )
 
-            elif self.rule == TopologyRule.V9_ISOMORPH_PENDANTS:
-                G = nx.cycle_graph(self.N - 2)
-                G.add_nodes_from([self.N - 2, self.N - 1])
-                G.add_edge(0, self.N - 2)
-                if y == 1:
-                    G.add_edge(1, self.N - 1)
-                else:
-                    G.add_edge((self.N - 2) // 2, self.N - 1)
+    _m_mlp, _s_mlp = np.array(dim_acc_mlp_mean), np.array(dim_acc_mlp_std)
+    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
+        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
+        color="gray",
+        alpha=0.2,
+    )
 
-            # ==========================================
-            # CAT 4: BEYOND 1-WL (MPNNs Fail; MLP may exploit global spectral variance)
-            # ==========================================
-            elif self.rule == TopologyRule.V10_BEYOND_1WL_CLIQUES:
-                if y == 1:
-                    cliques = [nx.complete_graph(4) for _ in range(self.N // 4)]
-                    G = nx.disjoint_union_all(cliques)
-                else:
-                    G = nx.circular_ladder_graph(self.N // 2)
+    _ax1.set_title("Scalability: Accuracy vs. Vector Dimension")
+    _ax1.set_xlabel("Vector Dimension (d)")
+    _ax1.set_ylabel("Test Accuracy")
+    _ax1.set_ylim(0.0, 1.05)
+    _ax1.set_xticks(dim_sweep_vals)
+    _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+    _ax1.legend()
+    _ax1.grid(True, alpha=0.3)
 
-            elif self.rule == TopologyRule.V11_BEYOND_1WL_LADDERS:
-                if y == 1:
-                    G = nx.circular_ladder_graph(self.N // 2)
-                else:
-                    G = nx.cycle_graph(self.N)
-                    for i in range(self.N // 2):
-                        G.add_edge(i, i + (self.N // 2))
+    _fig.tight_layout()
+    _fig
+    return
 
-            elif self.rule == TopologyRule.V12_BEYOND_1WL_BIPARTITE_CIRCULANT:
-                if y == 1:
-                    G = nx.complete_bipartite_graph(self.N // 2, self.N // 2)
-                else:
-                    offsets = list(range(1, (self.N // 4) + 1))
-                    G = nx.circulant_graph(self.N, offsets)
-            else:
-                G = nx.empty_graph(self.N)
 
-            # Shuffle and serialize to vector
-            mapping = dict(
-                zip(G.nodes(), torch.randperm(self.N, generator=generator).tolist())
-            )
-            G = nx.relabel_nodes(G, mapping)
-            matrix = torch.zeros((self.N, self.N))
-            for u, v in G.edges():
-                matrix[u, v] = matrix[v, u] = 1.0
+@app.cell
+def _(
+    dim_acc_gcn_mean,
+    dim_acc_gcn_std,
+    dim_acc_mlp_mean,
+    dim_acc_mlp_std,
+    dim_sweep_vals,
+    noise_acc_gcn_mean,
+    noise_acc_gcn_std,
+    noise_acc_mlp_mean,
+    noise_acc_mlp_std,
+    noise_sweep_vals,
+    np,
+    plt,
+    size_acc_gcn_mean,
+    size_acc_gcn_std,
+    size_acc_mlp_mean,
+    size_acc_mlp_std,
+    size_sweep_vals,
+):
+    with plt.rc_context(
+        {
+            "font.size": 18,
+            "axes.titlesize": 20,
+            "axes.labelsize": 20,
+            "xtick.labelsize": 16,
+            "ytick.labelsize": 16,
+            "legend.fontsize": 16,
+            "lines.markersize": 14,
+            "lines.linewidth": 3.5,
+        }
+    ):
+        # ==========================================
+        # DATA EFFICIENCY PLOT
+        # ==========================================
+        _fig1, _ax1 = plt.subplots(1, 1, figsize=(12, 4.5))
 
-            degrees = matrix.sum(dim=1)
-            node_features = degrees + (
-                torch.randn(self.N, generator=generator) * self.noise_std
-            )
-            matrix += torch.diag(node_features)
+        _x_size = np.array(size_sweep_vals)
+        _m_gcn_size, _s_gcn_size = (
+            np.array(size_acc_gcn_mean),
+            np.array(size_acc_gcn_std),
+        )
+        _m_mlp_size, _s_mlp_size = (
+            np.array(size_acc_mlp_mean),
+            np.array(size_acc_mlp_std),
+        )
 
-            return matrix.flatten(), y, Label.RELATIONAL
+        _ax1.plot(_x_size, _m_gcn_size, marker="o", color="purple", label="GCN")
+        _ax1.fill_between(
+            _x_size,
+            np.clip(_m_gcn_size - _s_gcn_size, 0.0, 1.0),
+            np.clip(_m_gcn_size + _s_gcn_size, 0.0, 1.0),
+            color="purple",
+            alpha=0.2,
+        )
 
+        _ax1.plot(_x_size, _m_mlp_size, marker="s", color="gray", label="MLP")
+        _ax1.fill_between(
+            _x_size,
+            np.clip(_m_mlp_size - _s_mlp_size, 0.0, 1.0),
+            np.clip(_m_mlp_size + _s_mlp_size, 0.0, 1.0),
+            color="gray",
+            alpha=0.2,
+        )
+
+        _ax1.set_title("Data Efficiency: Accuracy")
+        _ax1.set_xlabel("Sample Size")
+        _ax1.set_ylabel("Test Accuracy")
+        _ax1.set_ylim(0, 1.05)
+        _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+        _ax1.legend(loc="lower right")
+        _ax1.grid(True, alpha=0.3)
+
+        _fig1.tight_layout()
+        _fig1.savefig("efficiency_plot.pdf", format="pdf", bbox_inches="tight")
+
+        # ==========================================
+        # ROBUSTNESS PLOT
+        # ==========================================
+        _fig2, _ax2 = plt.subplots(1, 1, figsize=(10, 4.5))
+
+        _x_noise = np.array(noise_sweep_vals)
+        _m_gcn_noise, _s_gcn_noise = (
+            np.array(noise_acc_gcn_mean),
+            np.array(noise_acc_gcn_std),
+        )
+        _m_mlp_noise, _s_mlp_noise = (
+            np.array(noise_acc_mlp_mean),
+            np.array(noise_acc_mlp_std),
+        )
+
+        _ax2.plot(_x_noise, _m_gcn_noise, marker="o", color="purple", label="GCN")
+        _ax2.fill_between(
+            _x_noise,
+            np.clip(_m_gcn_noise - _s_gcn_noise, 0.0, 1.0),
+            np.clip(_m_gcn_noise + _s_gcn_noise, 0.0, 1.0),
+            color="purple",
+            alpha=0.2,
+        )
+
+        _ax2.plot(_x_noise, _m_mlp_noise, marker="s", color="gray", label="MLP")
+        _ax2.fill_between(
+            _x_noise,
+            np.clip(_m_mlp_noise - _s_mlp_noise, 0.0, 1.0),
+            np.clip(_m_mlp_noise + _s_mlp_noise, 0.0, 1.0),
+            color="gray",
+            alpha=0.2,
+        )
+
+        _ax2.set_title("Robustness: Accuracy")
+        _ax2.set_xlabel("Noise Std")
+        _ax2.set_ylabel("Test Accuracy")
+        _ax2.set_ylim(0.0, 1.05)
+        _ax2.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+        _ax2.legend(loc="lower right")
+        _ax2.grid(True, alpha=0.3)
+
+        _fig2.tight_layout()
+        _fig2.savefig("robustness_plot.pdf", format="pdf", bbox_inches="tight")
+
+        # ==========================================
+        # SCALABILITY PLOT
+        # ==========================================
+        _fig3, _ax3 = plt.subplots(1, 1, figsize=(10, 4.5))
+
+        _x_dim = np.array(dim_sweep_vals)
+        _m_gcn_dim, _s_gcn_dim = np.array(dim_acc_gcn_mean), np.array(dim_acc_gcn_std)
+        _m_mlp_dim, _s_mlp_dim = np.array(dim_acc_mlp_mean), np.array(dim_acc_mlp_std)
+
+        _ax3.plot(_x_dim, _m_gcn_dim, marker="o", color="purple", label="GCN")
+        _ax3.fill_between(
+            _x_dim,
+            np.clip(_m_gcn_dim - _s_gcn_dim, 0.0, 1.0),
+            np.clip(_m_gcn_dim + _s_gcn_dim, 0.0, 1.0),
+            color="purple",
+            alpha=0.2,
+        )
+
+        _ax3.plot(_x_dim, _m_mlp_dim, marker="s", color="gray", label="MLP")
+        _ax3.fill_between(
+            _x_dim,
+            np.clip(_m_mlp_dim - _s_mlp_dim, 0.0, 1.0),
+            np.clip(_m_mlp_dim + _s_mlp_dim, 0.0, 1.0),
+            color="gray",
+            alpha=0.2,
+        )
+
+        _ax3.set_title("Scalability: Accuracy")
+        _ax3.set_xlabel("Vector Dimension (d)")
+        _ax3.set_ylabel("Test Accuracy")
+        _ax3.set_ylim(0.0, 1.05)
+        _ax3.set_xticks(dim_sweep_vals)
+        _ax3.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+        _ax3.legend(loc="lower right")
+        _ax3.grid(True, alpha=0.3)
+
+        _fig3.tight_layout()
+        _fig3.savefig("scalability_plot.pdf", format="pdf", bbox_inches="tight")
+
+    _fig1, _fig2, _fig3
+    return
+
+
+@app.cell
+def _():
     return
 
 

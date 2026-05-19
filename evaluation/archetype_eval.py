@@ -8,6 +8,7 @@ from pathlib import Path
 import lightning.pytorch as pl
 import pandas as pd
 import torch
+from joblib import Parallel, delayed
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
 from torch.utils.data import DataLoader, Dataset, random_split
@@ -393,6 +394,7 @@ def evaluate_pair(
     seed: int,
     force_regenerate: bool,
     accelerator: str = "auto",
+    multi_threaded: bool = False,
 ) -> EvalResult:
     if (model_name, archetype) not in SUPPORTED_MODEL_ARCHETYPE:
         return EvalResult(
@@ -439,7 +441,8 @@ def evaluate_pair(
         devices="auto",
         logger=logger,
         enable_checkpointing=True,
-        enable_progress_bar=True,
+        enable_progress_bar=not multi_threaded,  # due to multi-threaded mode
+        enable_model_summary=not multi_threaded,  # due to multi-threaded mode
         callbacks=_get_trainer_callbacks(),
         gradient_clip_val=1.0,
     )
@@ -531,8 +534,28 @@ def parse_args() -> argparse.Namespace:
         choices=["auto", "cpu", "gpu"],
         help="Choose hardware accelerator.",
     )
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=1,
+        help="Number of parallel jobs to run.",
+    )
 
     return parser.parse_args()
+
+
+def _run_single(model_name, archetype, target_params, args):
+    return evaluate_pair(
+        model_name=model_name,
+        archetype=archetype,
+        target_params=target_params,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        seed=args.seed,
+        force_regenerate=args.force_regenerate,
+        accelerator=args.accelerator,
+        multi_threaded=args.n_jobs > 1,
+    )
 
 
 def main() -> None:
@@ -544,22 +567,14 @@ def main() -> None:
         [args.target_params] if args.target_params else config.parameter_targets
     )
 
-    results: list[EvalResult] = []
-    for model_name in models:
-        for archetype in archetypes:
-            for target_params in target_params_list:
-                result = evaluate_pair(
-                    model_name=model_name,
-                    archetype=archetype,
-                    target_params=target_params,
-                    epochs=args.epochs,
-                    batch_size=args.batch_size,
-                    seed=args.seed,
-                    force_regenerate=args.force_regenerate,
-                    accelerator=args.accelerator,
-                )
-                results.append(result)
+    jobs = [
+        delayed(_run_single)(model_name, archetype, target_params, args)
+        for model_name in models
+        for archetype in archetypes
+        for target_params in target_params_list
+    ]
 
+    results = Parallel(n_jobs=args.n_jobs, prefer="processes")(jobs)
     _print_summary(results)
 
 

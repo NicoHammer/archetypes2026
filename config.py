@@ -82,7 +82,7 @@ class TransformerConfig:
 
 @dataclass
 class GCNHyperparams:
-    hidden_dims: tuple[int, ...] = (64, 64)
+    hidden_dims: tuple[int, ...] = (32, 32, 32)
 
 
 @dataclass
@@ -92,7 +92,7 @@ class GCNConfig:
     dropout: float = 0.1
     sweep: dict[int, GCNHyperparams] = field(
         default_factory=lambda: {
-            10_000: GCNHyperparams(hidden_dims=(64, 64)),  # ~8.6K params
+            5_000: GCNHyperparams(hidden_dims=(32, 32, 32)),  # ~8.6K params
         }
     )
 
@@ -111,13 +111,13 @@ class CNNConfig:
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
             # 26 params
-            2_5: CNNHyperparams(hidden_dims=(1, 1)),
+            25: CNNHyperparams(hidden_dims=(1, 1)),
             # 47 params
-            5_0: CNNHyperparams(hidden_dims=(2, 1)),
+            50: CNNHyperparams(hidden_dims=(2, 1)),
             # 129 params
-            1_00: CNNHyperparams(hidden_dims=(4, 2)),
+            100: CNNHyperparams(hidden_dims=(4, 2)),
             # 401 params
-            5_00: CNNHyperparams(hidden_dims=(8, 4)),
+            500: CNNHyperparams(hidden_dims=(8, 4)),
             # 705 params
             1_000: CNNHyperparams(hidden_dims=(8, 8)),
             # ~6.0K
@@ -144,7 +144,7 @@ class ProjectConfig:
 
     @property
     def parameter_targets(self) -> list[int]:
-        return [2_5, 5_0, 1_00, 5_00, 1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
+        return [25, 50, 100, 500, 1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
 
 
 config = ProjectConfig()

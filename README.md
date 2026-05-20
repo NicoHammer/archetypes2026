@@ -170,9 +170,9 @@ Environment notes:
 * `pyproject.toml` is configured to pull `torch`, `torch_geometric`, `torchvision`, and `torchaudio` from the CUDA 12.1 PyTorch index via UV sources.
 
 ### Run Evaluation
-Run a single model on a single archetype for all sweep targets:
+Run one or more models on a single archetype for all sweep targets (models can be specified as a space-separated list):
 ```bash
-uv run python -m evaluation.archetype_eval --model mlp --archetype mlp_example
+uv run python -m evaluation.archetype_eval --model mlp cnn --archetype mlp_example
 ```
 
 Run a specific model and archetype for a single parameter sweep target:
@@ -180,9 +180,9 @@ Run a specific model and archetype for a single parameter sweep target:
 uv run python -m evaluation.archetype_eval --model mlp --archetype mlp_example --target-params 10000
 ```
 
-Run a single model on all archetypes:
+Run one or more models on all archetypes:
 ```bash
-uv run python -m evaluation.archetype_eval --model mlp --archetype all
+uv run python -m evaluation.archetype_eval --model mlp cnn --archetype all
 ```
 
 Run all models on a single archetype:
@@ -197,8 +197,26 @@ uv run python -m evaluation.archetype_eval --model all --archetype all
 
 Useful options:
 ```bash
+# Save results to a custom CSV file (defaults to evaluation_results.csv)
+uv run python -m evaluation.archetype_eval --output my_results.csv
+
+# Configure evaluations to run over multiple seeds (e.g. 3 seeds: 42, 43, 44)
+# This aggregates the statistics across runs
+uv run python -m evaluation.archetype_eval --num-seeds 3 --seed 42
+
+# Additional configuration options
 uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --force-regenerate --accelerator cpu
 ```
+
+### Evaluation Statistics & Output Format
+When running evaluations, runs with `"skipped"` status are automatically omitted from both the printed summary and the output CSV. Successful runs are aggregated by `(model, archetype, target_params)` across all seeds to compute:
+* **Mean**: The average test loss and test metric value.
+* **Standard Deviation**: The sample standard deviation (Bessel's corrected, $N-1$ degrees of freedom).
+* **Upper and Lower Bounds**: The maximum and minimum values observed across the runs.
+
+All numeric values in the CSV table (including aggregated statistics, FLOPs, and parameter counts) are formatted as follows:
+* **Scientific Notation** if their exponent exceeds 2 in magnitude (e.g., `1.000e+03`, `8.641e+03`, `6.518e-03`).
+* **Standard Notation** rounded to 3 decimal places otherwise (e.g., `0.010`, `0.695`, `100`).
 
 Trainer behavior:
 * Training continues for at least `min_epochs`.
@@ -209,5 +227,5 @@ Trainer behavior:
 ### Parameter Diagnostics
 Count parameters for all models based on their sweep configuration:
 ```bash
-uv run python count_params.py --model all
+uv run python count_params.py --model all --archetype relational
 ```

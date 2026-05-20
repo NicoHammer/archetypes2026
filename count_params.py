@@ -4,7 +4,7 @@ import warnings
 import lightning.pytorch as pl
 
 from config import config
-from evaluation.archetype_eval import MODEL_CHOICES, _build_model
+from evaluation.archetype_eval import MODEL_CHOICES, ARCHETYPE_CHOICES, _build_model
 
 warnings.filterwarnings("ignore")
 
@@ -13,8 +13,8 @@ def _count_parameters(model: pl.LightningModule) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
-def count_model_parameters(model_name: str) -> None:
-    print(f"\n--- {model_name.upper()} ---")
+def count_model_parameters(model_name: str, archetype: str) -> None:
+    print(f"\n--- {model_name.upper()} ({archetype}) ---")
     model_config = getattr(config, model_name, None)
 
     if not model_config:
@@ -30,7 +30,10 @@ def count_model_parameters(model_name: str) -> None:
             task_type = "classification"
 
             model = _build_model(
-                model_name=model_name, task_type=task_type, target_params=target_params
+                model_name=model_name,
+                task_type=task_type,
+                target_params=target_params,
+                archetype=archetype,
             )
 
             actual_params = _count_parameters(model)
@@ -54,6 +57,12 @@ def parse_args() -> argparse.Namespace:
         default="all",
         help="Choose a single model or 'all'.",
     )
+    parser.add_argument(
+        "--archetype",
+        choices=ARCHETYPE_CHOICES,
+        default="all",
+        help="Choose a single archetype or 'all'.",
+    )
     return parser.parse_args()
 
 
@@ -67,7 +76,7 @@ def main() -> None:
     )
 
     for model_name in models:
-        count_model_parameters(model_name)
+        count_model_parameters(model_name, args.archetype)
 
     print("\nNote: Parameter counts are calculated dynamically using PyTorch.")
 

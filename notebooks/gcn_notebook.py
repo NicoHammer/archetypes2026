@@ -1073,7 +1073,6 @@ def _(Enum, Label, math, mo, np, nx, torch):
 
             matrix = torch.zeros((self.N, self.N))
 
-            matrix = torch.zeros((self.N, self.N))
             for u, v, data in G.edges(data=True):
                 matrix[u, v] = data["weight"]
                 if not G.is_directed():

@@ -121,8 +121,8 @@ class KANConfig:
 
 @dataclass
 class CNNHyperparams:
-    # NOTE: This is a placeholder.
-    hidden_dims: int = 64
+    # Just basic 6K variant
+    hidden_dims: tuple[int, ...] = (8, 16, 32)
 
 
 @dataclass
@@ -130,7 +130,24 @@ class CNNConfig:
     """Tunable hyperparameters specifically for the CNN."""
 
     dropout: float = 0.1
-    sweep: dict[int, CNNHyperparams] = field(default_factory=dict)
+    sweep: dict[int, CNNHyperparams] = field(
+        default_factory=lambda: {
+            # 26 params
+            2_5: CNNHyperparams(hidden_dims=(1, 1)),
+            # 47 params
+            5_0: CNNHyperparams(hidden_dims=(2, 1)),
+            # 129 params
+            1_00: CNNHyperparams(hidden_dims=(4, 2)),
+            # 401 params
+            5_00: CNNHyperparams(hidden_dims=(8, 4)),
+            # 705 params
+            1_000: CNNHyperparams(hidden_dims=(8, 8)),
+            # ~6.0K
+            5_000: CNNHyperparams(hidden_dims=(8, 16, 32)),
+            # going above 6K not tested yet
+            # Should be tested once models with fewer params can't figure out the problem archetypes
+        }
+    )
 
 
 @dataclass
@@ -150,7 +167,7 @@ class ProjectConfig:
 
     @property
     def parameter_targets(self) -> list[int]:
-        return [1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
+        return [2_5, 5_0, 1_00, 5_00, 1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
 
 
 config = ProjectConfig()

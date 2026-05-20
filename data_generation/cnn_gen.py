@@ -41,14 +41,18 @@ class CNNDataset(Dataset[RawCNNSample]):
         brightness: float = 3.0,
         pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
         distraction: bool = False,
+        line_length: int = 3,
     ) -> None:
+        if line_length not in (3, 4):
+            raise ValueError(f"line_length must be 3 or 4, got {line_length}")
+
         self.size = size if size is not None else config.data.num_samples
-        self.n = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
         self.brightness = brightness
         self.pattern = pattern
         self.distraction = distraction
+        self.line_length = line_length
 
     def __len__(self) -> int:
         return self.size
@@ -58,19 +62,25 @@ class CNNDataset(Dataset[RawCNNSample]):
         coords: list[tuple[int, int]],
         generator: torch.Generator,
     ) -> list[tuple[int, int]]:
-        """Helper to randomly cut-out the middle pixel of a 3-pixel line"""
+        """Helper to randomly cut out middle pixel(s) of a line.
+
+        For length 3: one middle pixel, 50% chance to drop it.
+        For length 4: two middle pixels (indices 1 and 2), each independently
+                      dropped with 50% probability.
+        """
         if not self.pattern.allow_missing or len(coords) < 3:
             return coords
 
         endpoints = [coords[0], coords[-1]]
-        middle_candidate = coords[1]
+        middle_candidates = coords[1:-1]
 
-        # 50% chance to keep or drop the single middle point
-        keep_middle = torch.rand(1, generator=generator).item() > 0.5
+        kept_middles = [
+            pt
+            for pt in middle_candidates
+            if torch.rand(1, generator=generator).item() > 0.6667
+        ]
 
-        if keep_middle:
-            return endpoints + [middle_candidate]
-        return endpoints
+        return endpoints + kept_middles
 
     def _apply_randomized_logic(
         self,
@@ -78,55 +88,64 @@ class CNNDataset(Dataset[RawCNNSample]):
         generator: torch.Generator,
         y: int,
     ) -> list[tuple[int, int]]:
-        """Helper to shift the middle pixel"""
+        """Helper to shift middle pixel(s).
+
+        For length 3: shifts index 1.
+        For length 4: shifts indices 1 and 2 independently.
+        """
         if len(coords) < 3:
             return coords
 
         new_coords = list(coords)
+        middle_indices = range(1, len(new_coords) - 1)  # [1] or [1, 2]
 
-        # In a line of 3, index 1 is the only middle pixel
-        idx = 1
-        r, c = new_coords[idx]
-        if self.pattern.type == "hv":
-            # horizontal & vertical shifts
-            shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
-            new_coords[idx] = (max(0, min(7, r + shift)), c)
+        for idx in middle_indices:
+            r, c = new_coords[idx]
+            if self.pattern.type == "hv":
+                # horizontal & vertical shifts
+                shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
+                new_coords[idx] = (max(0, min(7, r + shift)), c)
 
-        elif self.pattern.type == "diagonal":
-            # Only horizontal/vertical adjustments to shift off the diagonal
-            dr, dc = 0, 0
+            elif self.pattern.type == "diagonal":
+                # Only horizontal/vertical adjustments to shift off the diagonal
+                dc = 0
 
-            # 2/3 chance to stay in place, 1/3 chance to shift
-            if torch.rand(1, generator=generator).item() > 0.66:
-                if torch.rand(1, generator=generator).item() > 0.5:
-                    dc = 1  # right
-                else:
-                    dc = -1  # left
+                # 2/3 chance to stay in place, 1/3 chance to shift
+                if torch.rand(1, generator=generator).item() > 0.66:
+                    if torch.rand(1, generator=generator).item() > 0.5:
+                        dc = 1  # right
+                    else:
+                        dc = -1  # left
 
-            new_coords[idx] = (max(0, min(7, r + dr)), max(0, min(7, c + dc)))
+                new_coords[idx] = (max(0, min(7, r)), max(0, min(7, c + dc)))
 
         return new_coords
 
     def _get_hv_lines(
         self, generator: torch.Generator
     ) -> tuple[list[tuple[int, int]], int]:
-        """Horizontal or vertical class, 3 pixels wide line"""
+        """Horizontal or vertical class, line of self.line_length pixels wide."""
         y = int(torch.rand(1, generator=generator).item() > 0.5)
+        length = self.line_length
 
         full_coords = []
         if y == 0:  # Horizontal
             r = int(torch.randint(0, 8, (1,), generator=generator).item())
 
-            # For length 3, valid column start positions are 0 to 5 (8 - 3 = 5)
-            c_start = int(torch.randint(0, 6, (1,), generator=generator).item())
-            for i in range(3):
+            # Valid column start positions: 0 to (8 - length)
+            c_start = int(
+                torch.randint(0, 8 - length + 1, (1,), generator=generator).item()
+            )
+            for i in range(length):
                 full_coords.append((r, c_start + i))
         else:  # Vertical
             c = int(torch.randint(0, 8, (1,), generator=generator).item())
 
-            # Valid row start positions are 0 to 5
-            r_start = int(torch.randint(0, 6, (1,), generator=generator).item())
-            for i in range(3):
+            # Valid row start positions: 0 to (8 - length)
+            r_start = int(
+                torch.randint(0, 8 - length + 1, (1,), generator=generator).item()
+            )
+            for i in range(length):
                 full_coords.append((r_start + i, c))
 
         if self.pattern.allow_randomized:
@@ -139,10 +158,10 @@ class CNNDataset(Dataset[RawCNNSample]):
     def _get_diagonal(
         self, generator: torch.Generator
     ) -> tuple[list[tuple[int, int]], int]:
-        """Class 0: up (/), Class 1: down (\\) of length 3"""
+        """Class 0: up (/), Class 1: down (\\) of self.line_length pixels."""
 
         y = int(torch.rand(1, generator=generator).item() > 0.5)
-        box_size = 3
+        box_size = self.line_length
 
         r_start = int(
             torch.randint(0, 8 - box_size + 1, (1,), generator=generator).item()
@@ -216,8 +235,10 @@ def generate_cnn_dataset(
     noise_std: float = 0.15,
     seed: int = 42,
     brightness: float = 3.0,
-    pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+    pattern: CNNPattern = CNNPattern.HV_LINES,
     distraction: bool = False,
+    num_samples: int | None = None,
+    line_length: int = 3,
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
     dataset = CNNDataset(
@@ -227,6 +248,8 @@ def generate_cnn_dataset(
         brightness=brightness,
         pattern=pattern,
         distraction=distraction,
+        size=num_samples,
+        line_length=line_length,
     )
     samples: list[RawCNNSample] = [dataset[i] for i in range(dataset.size)]
 
@@ -240,4 +263,5 @@ if __name__ == "__main__":
     generate_cnn_dataset(
         save_path=Path("data") / "cnn_raw.pt",
         pattern=CNNPattern.DIAGONAL_MISSING,
+        line_length=3,
     )

@@ -52,6 +52,7 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("cnn", "spatial"),
     ("cnn", "sequential"),
     ("cnn", "mlp_example"),
+    ("cnn", "relational"),
     ("rnn", "spatial"),
     ("mlp", "spatial"),
     ("mlp", "mlp_example"),
@@ -264,12 +265,15 @@ def _build_model(
         )
 
     if model_name == "cnn":
+        hyperparams = config.cnn.sweep[target_params]
+
         return CNN(
             in_channels=1,
             dropout=config.cnn.dropout,
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
+            hidden_dims=hyperparams.hidden_dims,
         )
 
     if model_name == "gcn":

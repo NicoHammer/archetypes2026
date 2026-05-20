@@ -30,13 +30,15 @@ class GCN(ArchetypeModel):
         if len(hidden_dims) == 0:
             raise ValueError("hidden_dims must contain at least one dimension.")
 
-        # input Layer
-        self.layers.append(GCNConv(node_dim, hidden_dims[0]))
+        # input layer
+        self.layers.append(GCNConv(node_dim, hidden_dims[0], normalize=False))
         self.norms.append(nn.LayerNorm(hidden_dims[0]))
 
-        # hidden Layers
+        # hidden layers
         for i in range(1, len(hidden_dims)):
-            self.layers.append(GCNConv(hidden_dims[i - 1], hidden_dims[i]))
+            self.layers.append(
+                GCNConv(hidden_dims[i - 1], hidden_dims[i], normalize=False)
+            )
             self.norms.append(nn.LayerNorm(hidden_dims[i]))
 
         self.dropout = nn.Dropout(dropout)

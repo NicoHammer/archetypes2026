@@ -7,4 +7,3 @@ class Label(Enum):
     SPATIAL = 2
     RELATIONAL = 3
     TRANSFORMER = 4
-    MATHEMATICAL = 5

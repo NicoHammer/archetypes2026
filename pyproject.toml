@@ -5,7 +5,6 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "efficient-kan",
     "lightning>=2.6.1",
     "marimo>=0.23.2",
     "matplotlib>=3.10.8",
@@ -33,4 +32,3 @@ explicit = true
 torch = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 torchvision = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 torchaudio = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
-efficient-kan = { git = "https://github.com/Blealtan/efficient-kan.git" }

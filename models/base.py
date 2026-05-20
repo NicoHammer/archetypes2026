@@ -14,7 +14,7 @@ class ArchetypeModel(pl.LightningModule):
     def __init__(
         self,
         learning_rate: float = 1e-3,
-        weight_decay: float = 1e-5,
+        weight_decay: float = 1e-2,
         task_type: str = "classification",
     ) -> None:
         super().__init__()

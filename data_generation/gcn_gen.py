@@ -28,36 +28,157 @@ class GCNDataset(Dataset):
         self.N = int(math.sqrt(self.d))
         if self.N * self.N != self.d:
             raise ValueError(
-                f"Input dimension {self.d} must be a perfect square for the Adjacency-Feature Matrix."
+                f"Vector dimension d={self.d} must be a perfect square."
+            )
+        if self.N < 8 or self.N % 4 != 0:
+            raise ValueError(
+                "N must be a multiple of 4 (>= 8) for these archetypes."
             )
 
     def __len__(self) -> int:
         return self.size
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, Label]:
-        generator = torch.Generator().manual_seed(self.seed + idx)
+        pair_seed = self.seed + (idx // 2)
+        feature_generator = torch.Generator().manual_seed(pair_seed)
+        shuffle_generator = torch.Generator().manual_seed(self.seed + idx)
 
         y = idx % 2
-        _nx_seed = self.seed + idx
 
+        G = nx.cycle_graph(self.N)
+
+        base_features = (
+            torch.randn(self.N, generator=feature_generator) * self.noise_std
+        )
+
+        nx_seed = int(
+            torch.randint(0, 100000, (1,), generator=feature_generator).item()
+        )
+
+        while True:
+            G = nx.erdos_renyi_graph(self.N, p=0.67, seed=nx_seed)
+
+            valid_targets = [n for n, d in G.degree() if 2 <= d <= self.N // 2]
+
+            target = None
+            n_signal = []
+            nn_signal = []
+
+            for t in valid_targets:
+                neighbors = list(G.neighbors(t))
+                non_neighbors = [n for n in G.nodes() if n not in neighbors and n != t]
+
+                deg_n_counts = {}
+                for n in neighbors:
+                    d = G.degree(n)
+                    deg_n_counts[d] = deg_n_counts.get(d, 0) + 1
+
+                deg_nn_map = {}
+                for nn in non_neighbors:
+                    d = G.degree(nn)
+                    deg_nn_map.setdefault(d, []).append(nn)
+
+                can_match = True
+                temp_nn_signal = []
+                for d, count in deg_n_counts.items():
+                    if d not in deg_nn_map or len(deg_nn_map[d]) < count:
+                        can_match = False
+                        break
+                    temp_nn_signal.extend(deg_nn_map[d][:count])
+
+                if can_match:
+                    temp_unselected = [
+                        n
+                        for n in G.nodes()
+                        if n not in [t] + neighbors + temp_nn_signal
+                    ]
+
+                    # lookahead check: ensure no unselected node mimics a hub
+                    has_spurious_hub = False
+                    for u in temp_unselected:
+                        u_neighbors = list(G.neighbors(u))
+                        if not u_neighbors:
+                            continue
+
+                        is_exclusively_n_signal = all(
+                            nbr in neighbors for nbr in u_neighbors
+                        )
+                        is_exclusively_nn_signal = all(
+                            nbr in temp_nn_signal for nbr in u_neighbors
+                        )
+
+                        if is_exclusively_n_signal or is_exclusively_nn_signal:
+                            has_spurious_hub = True
+                            break
+
+                    if not has_spurious_hub:
+                        target = t
+                        n_signal = neighbors
+                        nn_signal = temp_nn_signal
+                        break
+
+            if target is not None:
+                break
+
+            nx_seed += 1
+
+        nx.set_edge_attributes(G, 1.0, "weight")
+
+        unselected = [n for n in G.nodes() if n not in [target] + n_signal + nn_signal]
+
+        HIGH_VAL = 5.0
+        LOW_VAL = -5.0
+        num_sig = len(n_signal)
+
+        noise_target = base_features[0]
+        noise_high = base_features[1 : 1 + num_sig]
+        noise_low = base_features[1 + num_sig : 1 + 2 * num_sig]
+        noise_unselected = base_features[1 + 2 * num_sig :]
+
+        high_vals = HIGH_VAL + noise_high
+        low_vals = LOW_VAL + noise_low
+
+        shuffled_features = torch.zeros(self.N)
+        shuffled_features[target] = noise_target
+
+        for i, n in enumerate(unselected):
+            shuffled_features[n] = noise_unselected[i]
+
+        # distribute the exact same high_vals and low_vals based on class
         if y == 1:
-            G = nx.path_graph(self.N)
+            for i, n in enumerate(n_signal):
+                shuffled_features[n] = high_vals[i]
+            for i, n in enumerate(nn_signal):
+                shuffled_features[n] = low_vals[i]
         else:
-            G = nx.disjoint_union(nx.cycle_graph(self.N - 2), nx.path_graph(2))
+            for i, n in enumerate(n_signal):
+                shuffled_features[n] = low_vals[i]
+            for i, n in enumerate(nn_signal):
+                shuffled_features[n] = high_vals[i]
+
+        # shift the entire identical multiset up by 5.0
+        base_features = shuffled_features + 5.0
 
         mapping = dict(
-            zip(G.nodes(), torch.randperm(self.N, generator=generator).tolist())
+            zip(
+                G.nodes(),
+                torch.randperm(self.N, generator=shuffle_generator).tolist(),
+            )
         )
         G = nx.relabel_nodes(G, mapping)
-        matrix = torch.zeros((self.N, self.N))
-        for u, v in G.edges():
-            matrix[u, v] = matrix[v, u] = 1.0
 
-        degrees = matrix.sum(dim=1)
-        node_features = degrees + (
-            torch.randn(self.N, generator=generator) * self.noise_std
-        )
-        matrix += torch.diag(node_features)
+        matrix = torch.zeros((self.N, self.N))
+
+        for u, v, data in G.edges(data=True):
+            matrix[u, v] = data["weight"]
+            if not G.is_directed():
+                matrix[v, u] = data["weight"]
+
+        shuffled_features = torch.zeros(self.N)
+        for old_idx, new_idx in mapping.items():
+            shuffled_features[new_idx] = base_features[old_idx]
+
+        matrix += torch.diag(shuffled_features)
 
         return matrix.flatten(), y, Label.RELATIONAL
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 @dataclass
 class DataConfig:
     input_dim: int = 64
-    num_samples: int = 1024
+    num_samples: int = 2048
     batch_size: int = 32
     num_workers: int = 0
     train_split: float = 0.25
@@ -82,7 +82,8 @@ class TransformerConfig:
 
 @dataclass
 class GCNHyperparams:
-    hidden_dims: tuple[int, ...] = (32, 32, 32)
+    hidden_dims: tuple[int, ...] = (64, 64)
+    conv_method: str = "GCNConv"
 
 
 @dataclass
@@ -92,7 +93,24 @@ class GCNConfig:
     dropout: float = 0.1
     sweep: dict[int, GCNHyperparams] = field(
         default_factory=lambda: {
-            5_000: GCNHyperparams(hidden_dims=(32, 32, 32)),  # ~8.6K params
+            50: GCNHyperparams(
+                hidden_dims=(8,), conv_method="GCNConv"
+            ),  # ~50-100 params
+            500: GCNHyperparams(
+                hidden_dims=(16, 16), conv_method="GCNConv"
+            ),  # ~380-500 params
+            1_000: GCNHyperparams(
+                hidden_dims=(32, 32), conv_method="GCNConv"
+            ),  # ~1.2K-1.5K params
+            2_500: GCNHyperparams(
+                hidden_dims=(32, 32, 32), conv_method="GCNConv"
+            ),  # ~2.5K params
+            5_000: GCNHyperparams(
+                hidden_dims=(64, 64), conv_method="GCNConv"
+            ),  # ~4.6K-5K params
+            10_000: GCNHyperparams(
+                hidden_dims=(64, 64, 64), conv_method="GCNConv"
+            ),  # ~9K-9.3K params
         }
     )
 
@@ -144,7 +162,7 @@ class ProjectConfig:
 
     @property
     def parameter_targets(self) -> list[int]:
-        return [25, 50, 100, 500, 1_000, 5_000, 10_000, 20_000, 50_000, 100_000]
+        return [25, 50, 100, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 50_000, 100_000]
 
 
 config = ProjectConfig()

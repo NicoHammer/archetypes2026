@@ -223,7 +223,7 @@ class CNNDataset(Dataset[RawCNNSample]):
                 x[r, c] += self.brightness
 
         # Add more noise & normalize
-        x += torch.randn_like(x, generator=generator) * self.noise_std
+        x += torch.randn(x.size(), generator=generator) * self.noise_std
         x_norm = (x - x.min()) / (x.max() - x.min())
 
         return x_norm.flatten(), y, Label.SPATIAL

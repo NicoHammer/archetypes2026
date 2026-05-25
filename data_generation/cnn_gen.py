@@ -63,10 +63,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         generator: torch.Generator,
     ) -> list[tuple[int, int]]:
         """Helper to randomly cut out middle pixel(s) of a line.
-
-        For length 3: one middle pixel, 50% chance to drop it.
-        For length 4: two middle pixels (indices 1 and 2), each independently
-                      dropped with 50% probability.
+        50% probability to drop each middle pixel.
         """
         if not self.pattern.allow_missing or len(coords) < 3:
             return coords
@@ -88,11 +85,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         generator: torch.Generator,
         y: int,
     ) -> list[tuple[int, int]]:
-        """Helper to shift middle pixel(s).
-
-        For length 3: shifts index 1.
-        For length 4: shifts indices 1 and 2 independently.
-        """
+        """Helper to shift middle pixel(s)"""
         if len(coords) < 3:
             return coords
 
@@ -124,7 +117,7 @@ class CNNDataset(Dataset[RawCNNSample]):
     def _get_hv_lines(
         self, generator: torch.Generator
     ) -> tuple[list[tuple[int, int]], int]:
-        """Horizontal or vertical class, line of self.line_length pixels wide."""
+        """Horizontal or vertical class"""
         y = int(torch.rand(1, generator=generator).item() > 0.5)
         length = self.line_length
 
@@ -237,7 +230,7 @@ def generate_cnn_dataset(
     brightness: float = 3.0,
     pattern: CNNPattern = CNNPattern.HV_LINES,
     distraction: bool = False,
-    num_samples: int | None = None,
+    num_samples: int | None = 256,
     line_length: int = 3,
 ) -> list[RawCNNSample]:
     """Generate and persist a procedural CNN example dataset."""
@@ -262,6 +255,6 @@ def generate_cnn_dataset(
 if __name__ == "__main__":
     generate_cnn_dataset(
         save_path=Path("data") / "cnn_raw.pt",
-        pattern=CNNPattern.DIAGONAL_MISSING,
+        pattern=CNNPattern.DIAGONAL,
         line_length=3,
     )

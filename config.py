@@ -4,12 +4,12 @@ from dataclasses import dataclass, field
 @dataclass
 class DataConfig:
     input_dim: int = 64
-    num_samples: int = 2048
+    num_samples: int = 1024
     batch_size: int = 32
     num_workers: int = 0
-    train_split: float = 0.25
-    val_split: float = 0.25
-    test_split: float = 0.50
+    train_split: float = 0.50
+    val_split: float = 0.50
+    test_size: int = 1024
 
 
 @dataclass
@@ -91,6 +91,8 @@ class GCNConfig:
     """Tunable hyperparameters specifically for the GCN."""
 
     dropout: float = 0.1
+    edge_dropout_prob: float = 0.0
+    edge_rewire_prob: float = 0.0
     sweep: dict[int, GCNHyperparams] = field(
         default_factory=lambda: {
             50: GCNHyperparams(

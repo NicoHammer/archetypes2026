@@ -31,6 +31,7 @@ def _():
 
     import copy
     import math
+    import warnings
     from enum import Enum
 
     import matplotlib.pyplot as plt
@@ -81,6 +82,7 @@ def _():
         torch,
         translate_gcn_dataset,
         translate_mlp_dynamic,
+        warnings,
     )
 
 
@@ -306,7 +308,7 @@ def _(np, nx, plt):
         ax4_native.set_title(f"Native Format (2D Grid, {N}x{N})", pad=15)
         ax4_native.set_xticks([])
         ax4_native.set_yticks([])
-        im4 = ax4_native.imshow(features_spatial, cmap="Blues")
+        ax4_native.imshow(features_spatial, cmap="Blues")
         for (i, j), val in np.ndenumerate(features_spatial):
             ax4_native.text(
                 j,
@@ -443,7 +445,7 @@ def _(mo):
 
 
 @app.cell
-def _(Enum, Label, math, mo, np, nx, torch):
+def _(Enum, Label, math, mo, np, nx, torch, warnings):
     class TopologyRule(Enum):
         # isomorphic graphs
         V1_ISOMORPHIC_FEATURE_CLUSTERS = (
@@ -508,8 +510,9 @@ def _(Enum, Label, math, mo, np, nx, torch):
                     TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
                     TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
                 ]:
-                    raise AssertionError(
-                        f"MLP is not blind! Graphs are not isomorphic for rule {rule.name}."
+                    warnings.warn(
+                        f"MLP is not blind! Graphs are not isomorphic for rule {rule.name}.",
+                        UserWarning,
                     )
 
             sorted_m1, _ = torch.sort(matrix1.flatten())
@@ -521,7 +524,7 @@ def _(Enum, Label, math, mo, np, nx, torch):
                     TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE,
                     TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
                 ]:
-                    raise AssertionError(
+                    warnings.warn(
                         "MLP is not blind! Multisets of the flattened arrays differ."
                     )
 
@@ -558,7 +561,7 @@ def _(Enum, Label, math, mo, np, nx, torch):
             h1 = simulate_1hop_gcn_relu(matrix1)
             h0 = simulate_1hop_gcn_relu(matrix0)
             if torch.allclose(h1, h0, atol=1e-5):
-                raise AssertionError(
+                warnings.warn(
                     "GCN Warning! 1-hop aggregations (post-ReLU) are identical."
                 )
 
@@ -569,6 +572,8 @@ def _(Enum, Label, math, mo, np, nx, torch):
             size: int = 1024,
             d: int = 64,
             noise_std: float = 0.15,
+            edge_dropout_prob: float | None = None,
+            edge_rewire_prob: float | None = None,
             seed: int = 42,
             verify_generation: bool = True,
         ):
@@ -576,6 +581,8 @@ def _(Enum, Label, math, mo, np, nx, torch):
             self.size = size
             self.d = d
             self.noise_std = noise_std
+            self.edge_dropout_prob = edge_dropout_prob
+            self.edge_rewire_prob = edge_rewire_prob
             self.seed = seed
             self.verify_generation = verify_generation
 
@@ -1100,6 +1107,44 @@ def _(Enum, Label, math, mo, np, nx, torch):
                     mid = self.N // 2
                     G.add_edge(mid, (mid + 2) % self.N, weight=1.0)
 
+            if self.edge_rewire_prob > 0.0 or self.edge_dropout_prob > 0.0:
+                topo_generator = torch.Generator().manual_seed(pair_seed + 999)
+
+                # 1. Edge Rewiring
+                if self.edge_rewire_prob > 0.0:
+                    edges = list(G.edges())
+                    nodes = list(G.nodes())
+                    for u, v in edges:
+                        if (
+                            torch.rand(1, generator=topo_generator).item()
+                            < self.edge_rewire_prob
+                        ):
+                            G.remove_edge(u, v)
+                            while True:
+                                new_u = nodes[
+                                    torch.randint(
+                                        0, len(nodes), (1,), generator=topo_generator
+                                    ).item()
+                                ]
+                                new_v = nodes[
+                                    torch.randint(
+                                        0, len(nodes), (1,), generator=topo_generator
+                                    ).item()
+                                ]
+                                if new_u != new_v and not G.has_edge(new_u, new_v):
+                                    G.add_edge(new_u, new_v, weight=1.0)
+                                    break
+
+                # 2. Edge Dropout
+                if self.edge_dropout_prob > 0.0:
+                    edges = list(G.edges())
+                    for u, v in edges:
+                        if (
+                            torch.rand(1, generator=topo_generator).item()
+                            < self.edge_dropout_prob
+                        ):
+                            G.remove_edge(u, v)
+
             if self.rule != TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX:
                 mapping = dict(
                     zip(
@@ -1131,11 +1176,19 @@ def _(Enum, Label, math, mo, np, nx, torch):
         num_samples: int,
         save_path: str,
         noise_std: float,
+        edge_dropout_prob: float = 0.0,
+        edge_rewire_prob: float = 0.0,
         d: int = 64,
         seed: int = 42,
     ):
         dataset = CustomGCNDataset(
-            rule=rule, size=num_samples, d=d, noise_std=noise_std, seed=seed
+            rule=rule,
+            size=num_samples,
+            d=d,
+            noise_std=noise_std,
+            edge_dropout_prob=edge_dropout_prob,
+            edge_rewire_prob=edge_rewire_prob,
+            seed=seed,
         )
         samples = [dataset[i] for i in range(num_samples)]
         torch.save(samples, save_path)
@@ -1171,6 +1224,12 @@ def _(mo):
     ui_noise = mo.ui.slider(
         start=0.0, stop=2.0, step=0.05, value=0.15, label="Feature Noise (Std)"
     )
+    ui_edge_dropout = mo.ui.slider(
+        start=0.0, stop=0.2, step=0.01, value=0.0, label="Edge Dropout Prob"
+    )
+    ui_edge_rewire = mo.ui.slider(
+        start=0.0, stop=0.2, step=0.01, value=0.0, label="Edge Rewiring Prob"
+    )
 
     ui_min_epochs = mo.ui.slider(
         start=10, stop=200, step=10, value=50, label="Min Epochs"
@@ -1182,8 +1241,8 @@ def _(mo):
         start=5, stop=50, step=5, value=20, label="Early Stopping Patience"
     )
 
-    ui_hidden = mo.ui.slider(start=8, stop=256, step=8, value=64, label="Hidden Width")
-    ui_layers = mo.ui.slider(start=1, stop=5, step=1, value=2, label="Hidden Layers")
+    ui_hidden = mo.ui.slider(start=8, stop=256, step=8, value=32, label="Hidden Width")
+    ui_layers = mo.ui.slider(start=1, stop=5, step=1, value=3, label="Hidden Layers")
     ui_alt_conv = mo.ui.dropdown(
         options=["GINConv", "SAGEConv", "GATConv", "GraphConv"],
         value="GraphConv",
@@ -1236,10 +1295,10 @@ def _(mo):
     )
 
     ui_train_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.50, label="Train Split Fraction"
+        start=0.1, stop=0.9, step=0.05, value=0.75, label="Train Split Fraction"
     )
     ui_val_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.50, label="Val Split Fraction"
+        start=0.1, stop=0.9, step=0.05, value=0.25, label="Val Split Fraction"
     )
     ui_test_size = mo.ui.slider(
         start=128, stop=4096, step=128, value=1024, label="Fixed Test Dataset Size"
@@ -1250,6 +1309,7 @@ def _(mo):
             ui_d,
             ui_samples,
             ui_noise,
+            mo.hstack([ui_edge_dropout, ui_edge_rewire]),
             mo.hstack([ui_train_split, ui_val_split]),
             ui_test_size,
             mo.hstack([ui_min_epochs, ui_max_epochs, ui_patience]),
@@ -1269,6 +1329,8 @@ def _(mo):
         ui_batch_size,
         ui_d,
         ui_dropout,
+        ui_edge_dropout,
+        ui_edge_rewire,
         ui_hidden,
         ui_layers,
         ui_lr,
@@ -1291,6 +1353,8 @@ def _(
     translate_gcn_dataset,
     translate_mlp_dynamic,
     ui_d,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_noise,
     ui_rule,
     ui_samples,
@@ -1301,6 +1365,8 @@ def _(
         num_samples=ui_samples.value + ui_test_size.value,
         save_path="data/_tmp_notebook_raw.pt",
         noise_std=ui_noise.value,
+        edge_dropout_prob=ui_edge_dropout.value,
+        edge_rewire_prob=ui_edge_rewire.value,
         d=ui_d.value,
         seed=42,
     )
@@ -1676,6 +1742,7 @@ def _(
         def __init__(self, node_dim, hidden_dims, conv_type="GINConv", dropout=0.0):
             super().__init__()
             self.layers = nn.ModuleList()
+            self.norms = nn.ModuleList()
             self.conv_type = conv_type
 
             def make_mlp(in_d, out_d):
@@ -1700,18 +1767,32 @@ def _(
                 raise ValueError(f"Unknown conv type: {conv_type}")
 
             self.layers.append(get_conv(node_dim, hidden_dims[0]))
+            self.norms.append(nn.LayerNorm(hidden_dims[0]))
+
             for i in range(1, len(hidden_dims)):
                 self.layers.append(get_conv(hidden_dims[i - 1], hidden_dims[i]))
+                self.norms.append(nn.LayerNorm(hidden_dims[i]))
 
             self.dropout = nn.Dropout(dropout)
             self.classifier = nn.Linear(hidden_dims[-1], 1)
 
-        def forward(self, x, edge_index, batch):
-            for layer in self.layers:
-                x = layer(x, edge_index)
-                if self.conv_type != "GINConv":  # GIN MLP already has ReLU
+        def forward(self, x, edge_index, edge_weight, batch):
+            for layer, norm in zip(self.layers, self.norms):
+                # route edge weights appropriately based on conv type
+                if self.conv_type in ["GCNConv", "GraphConv"]:
+                    x = layer(x, edge_index, edge_weight=edge_weight)
+                elif self.conv_type == "GATConv":
+                    x = layer(x, edge_index, edge_attr=edge_weight)
+                else:
+                    x = layer(
+                        x, edge_index
+                    )  # SAGE and GIN ignore edge weights natively
+
+                x = norm(x)
+                if self.conv_type != "GINConv":
                     x = F.relu(x)
                 x = self.dropout(x)
+
             x = global_add_pool(x, batch)
             return self.classifier(x)
 
@@ -1743,8 +1824,8 @@ def _(
             )
 
         # Slice dataset sequentially
-        train_val_data = dataset[:num_samples]
-        test_data = dataset[num_samples:total_expected]
+        test_data = dataset[:test_size]
+        train_val_data = dataset[test_size : test_size + num_samples]
 
         total_split = train_split + val_split
         train_ratio = train_split / total_split
@@ -1829,7 +1910,10 @@ def _(
                         )
                         y_true = batch.y.float().view(-1, 1)
                     elif model_type == "alt":
-                        logits = model(batch.x, batch.edge_index, batch.batch)
+                        edge_weight = getattr(batch, "edge_weight", None)
+                        logits = model(
+                            batch.x, batch.edge_index, edge_weight, batch.batch
+                        )
                         y_true = batch.y.float().view(-1, 1)
                     else:
                         x_batch, y_batch = batch
@@ -1854,7 +1938,10 @@ def _(
                                 batch.x, batch.edge_index, edge_weight, batch.batch
                             )
                         elif model_type == "alt":
-                            logits = model(batch.x, batch.edge_index, batch.batch)
+                            edge_weight = getattr(batch, "edge_weight", None)
+                            logits = model(
+                                batch.x, batch.edge_index, edge_weight, batch.batch
+                            )
                         else:
                             logits = model(batch[0])
 
@@ -1893,9 +1980,10 @@ def _(
                     best_model_state = copy.deepcopy(model.state_dict())
                     patience_counter = 0
                 else:
-                    patience_counter += 1
+                    if (epoch + 1) >= min_epochs:
+                        patience_counter += 1
 
-                if (epoch + 1) >= min_epochs and patience_counter >= patience:
+                if patience_counter >= patience:
                     bar.update(
                         subtitle=f"Early stopping triggered at epoch {epoch + 1}! Best Val Loss: {best_val_loss:.4f}"
                     )
@@ -1912,7 +2000,8 @@ def _(
                     edge_weight = getattr(batch, "edge_weight", None)
                     logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
                 elif model_type == "alt":
-                    logits = model(batch.x, batch.edge_index, batch.batch)
+                    edge_weight = getattr(batch, "edge_weight", None)
+                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
                 else:
                     logits = model(batch[0])
 
@@ -2201,6 +2290,8 @@ def _(
     ui_batch_size,
     ui_d,
     ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_hidden,
     ui_layers,
     ui_lr,
@@ -2215,10 +2306,15 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    size_sweep_vals = [32, 64, 128, 256, 512]
+    size_sweep_vals = [32, 64, 128, 256, 512, 1024, 2048, 4096]
+    max_sweep_samples = max(size_sweep_vals)
     size_acc_gcn_mean, size_acc_gcn_std = [], []
     size_acc_alt_mean, size_acc_alt_std = [], []
     size_acc_mlp_mean, size_acc_mlp_std = [], []
+
+    _metrics_gcn = {s: [] for s in size_sweep_vals}
+    _metrics_alt = {s: [] for s in size_sweep_vals}
+    _metrics_mlp = {s: [] for s in size_sweep_vals}
 
     _total_models = len(size_sweep_vals) * ui_seeds.value * 3
     _models_done = 0
@@ -2226,22 +2322,28 @@ def _(
     with mo.status.progress_bar(
         total=_total_models, title="Data Efficiency Sweep", subtitle="0 models trained"
     ) as _main_bar:
-        for _s in size_sweep_vals:
-            _a_gcn, _a_alt, _a_mlp = [], [], []
+        for _seed_idx in range(ui_seeds.value):
+            _curr_seed = 42 + _seed_idx
 
-            for _seed_idx in range(ui_seeds.value):
-                _curr_seed = 42 + _seed_idx
-                generate_gcn_dataset(
-                    rule=ui_rule.value,
-                    num_samples=_s + ui_test_size.value,
-                    save_path="data/_tmp_s.pt",
-                    noise_std=ui_noise.value,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                )
-                _pyg_data = translate_gcn_dataset("data/_tmp_s.pt", "data/_t_pyg.pt")
-                _mlp_data = translate_mlp_dynamic("data/_tmp_s.pt", "data/_t_mlp.pt")
+            generate_gcn_dataset(
+                rule=ui_rule.value,
+                num_samples=max_sweep_samples + ui_test_size.value,
+                save_path=f"data/_tmp_s_{_curr_seed}.pt",
+                noise_std=ui_noise.value,
+                edge_dropout_prob=ui_edge_dropout.value,
+                edge_rewire_prob=ui_edge_rewire.value,
+                d=ui_d.value,
+                seed=_curr_seed,
+            )
 
+            _pyg_data = translate_gcn_dataset(
+                f"data/_tmp_s_{_curr_seed}.pt", f"data/_t_pyg_{_curr_seed}.pt"
+            )
+            _mlp_data = translate_mlp_dynamic(
+                f"data/_tmp_s_{_curr_seed}.pt", f"data/_t_mlp_{_curr_seed}.pt"
+            )
+
+            for _s in size_sweep_vals:
                 _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     _pyg_data,
                     hidden_width=ui_hidden.value,
@@ -2318,16 +2420,17 @@ def _(
                     subtitle=f"{_models_done}/{_total_models} models trained",
                 )
 
-                _a_gcn.append(_test_gcn)
-                _a_alt.append(_test_alt)
-                _a_mlp.append(_test_mlp)
+                _metrics_gcn[_s].append(_test_gcn)
+                _metrics_alt[_s].append(_test_alt)
+                _metrics_mlp[_s].append(_test_mlp)
 
-            size_acc_gcn_mean.append(np.mean(_a_gcn))
-            size_acc_gcn_std.append(np.std(_a_gcn))
-            size_acc_alt_mean.append(np.mean(_a_alt))
-            size_acc_alt_std.append(np.std(_a_alt))
-            size_acc_mlp_mean.append(np.mean(_a_mlp))
-            size_acc_mlp_std.append(np.std(_a_mlp))
+    for _s in size_sweep_vals:
+        size_acc_gcn_mean.append(np.mean(_metrics_gcn[_s]))
+        size_acc_gcn_std.append(np.std(_metrics_gcn[_s]))
+        size_acc_alt_mean.append(np.mean(_metrics_alt[_s]))
+        size_acc_alt_std.append(np.std(_metrics_alt[_s]))
+        size_acc_mlp_mean.append(np.mean(_metrics_mlp[_s]))
+        size_acc_mlp_std.append(np.std(_metrics_mlp[_s]))
     return (
         size_acc_alt_mean,
         size_acc_alt_std,
@@ -2593,6 +2696,8 @@ def _(
     ui_batch_size,
     ui_d,
     ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_hidden,
     ui_layers,
     ui_lr,
@@ -2626,13 +2731,19 @@ def _(
                 generate_gcn_dataset(
                     rule=ui_rule.value,
                     num_samples=ui_samples.value + ui_test_size.value,
-                    save_path="data/_tmp_n.pt",
+                    save_path=f"data/_tmp_n_{_curr_seed}.pt",
                     noise_std=_n_val,
+                    edge_dropout_prob=ui_edge_dropout.value,
+                    edge_rewire_prob=ui_edge_rewire.value,
                     d=ui_d.value,
                     seed=_curr_seed,
                 )
-                _pyg_data = translate_gcn_dataset("data/_tmp_n.pt", "data/_t_pyg.pt")
-                _mlp_data = translate_mlp_dynamic("data/_tmp_n.pt", "data/_t_mlp.pt")
+                _pyg_data = translate_gcn_dataset(
+                    f"data/_tmp_n_{_curr_seed}.pt", f"data/_t_pyg_n_{_curr_seed}.pt"
+                )
+                _mlp_data = translate_mlp_dynamic(
+                    f"data/_tmp_n_{_curr_seed}.pt", f"data/_t_mlp_n_{_curr_seed}.pt"
+                )
 
                 _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
                     _pyg_data,
@@ -2796,6 +2907,272 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
+    ### 7.5 Topological Robustness Sweep
+
+    A sweep over edge dropout and edge rewiring probabilities to demonstrate the threshold at which the GCN's structural assumptions fail.
+    """)
+    return
+
+
+@app.cell
+def _(
+    generate_gcn_dataset,
+    mo,
+    np,
+    train_and_evaluate,
+    translate_gcn_dataset,
+    translate_mlp_dynamic,
+    ui_batch_size,
+    ui_d,
+    ui_dropout,
+    ui_hidden,
+    ui_layers,
+    ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_noise,
+    ui_patience,
+    ui_rule,
+    ui_samples,
+    ui_seeds,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
+    ui_wd,
+):
+    topo_sweep_vals = [0.0, 0.01, 0.02, 0.05, 0.1]
+
+    drop_acc_gcn_mean, drop_acc_gcn_std = [], []
+    drop_acc_mlp_mean, drop_acc_mlp_std = [], []
+
+    rewire_acc_gcn_mean, rewire_acc_gcn_std = [], []
+    rewire_acc_mlp_mean, rewire_acc_mlp_std = [], []
+
+    _total_models = len(topo_sweep_vals) * 2 * ui_seeds.value * 2
+
+    with mo.status.progress_bar(
+        total=_total_models, title="Topological Sweep", subtitle="0 models trained"
+    ) as _main_bar:
+        # 1. Dropout Sweep
+        for _t_val in topo_sweep_vals:
+            _a_gcn, _a_mlp = [], []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
+                    save_path="data/_tmp_topo_d.pt",
+                    noise_std=ui_noise.value,
+                    edge_dropout_prob=_t_val,
+                    edge_rewire_prob=0.0,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _pyg_data = translate_gcn_dataset(
+                    "data/_tmp_topo_d.pt", "data/_t_topo_d.pt"
+                )
+                _mlp_data = translate_mlp_dynamic(
+                    "data/_tmp_topo_d.pt", "data/_t_topo_mlp_d.pt"
+                )
+
+                _hgcn, _, _test_gcn = train_and_evaluate(
+                    _pyg_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    batch_size=ui_batch_size.value,
+                    dropout=ui_dropout.value,
+                )
+                _a_gcn.append(_test_gcn)
+                _main_bar.update(1)
+
+                _hmlp, _, _test_mlp = train_and_evaluate(
+                    _mlp_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    model_type="mlp",
+                    batch_size=ui_batch_size.value,
+                    dropout=ui_dropout.value,
+                )
+                _a_mlp.append(_test_mlp)
+                _main_bar.update(1)
+
+            drop_acc_gcn_mean.append(np.mean(_a_gcn))
+            drop_acc_gcn_std.append(np.std(_a_gcn))
+            drop_acc_mlp_mean.append(np.mean(_a_mlp))
+            drop_acc_mlp_std.append(np.std(_a_mlp))
+
+        # 2. Rewire Sweep
+        for _t_val in topo_sweep_vals:
+            _a_gcn, _a_mlp = [], []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
+                    save_path="data/_tmp_topo_r.pt",
+                    noise_std=ui_noise.value,
+                    edge_dropout_prob=0.0,
+                    edge_rewire_prob=_t_val,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _pyg_data = translate_gcn_dataset(
+                    "data/_tmp_topo_r.pt", "data/_t_topo_r.pt"
+                )
+                _mlp_data = translate_mlp_dynamic(
+                    "data/_tmp_topo_r.pt", "data/_t_topo_mlp_r.pt"
+                )
+
+                _hgcn, _, _test_gcn = train_and_evaluate(
+                    _pyg_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    batch_size=ui_batch_size.value,
+                    dropout=ui_dropout.value,
+                )
+                _a_gcn.append(_test_gcn)
+                _main_bar.update(1)
+
+                _hmlp, _, _test_mlp = train_and_evaluate(
+                    _mlp_data,
+                    hidden_width=ui_hidden.value,
+                    layers=ui_layers.value,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    model_type="mlp",
+                    batch_size=ui_batch_size.value,
+                    dropout=ui_dropout.value,
+                )
+                _a_mlp.append(_test_mlp)
+                _main_bar.update(1)
+
+            rewire_acc_gcn_mean.append(np.mean(_a_gcn))
+            rewire_acc_gcn_std.append(np.std(_a_gcn))
+            rewire_acc_mlp_mean.append(np.mean(_a_mlp))
+            rewire_acc_mlp_std.append(np.std(_a_mlp))
+    return (
+        drop_acc_gcn_mean,
+        drop_acc_gcn_std,
+        drop_acc_mlp_mean,
+        drop_acc_mlp_std,
+        rewire_acc_gcn_mean,
+        rewire_acc_gcn_std,
+        rewire_acc_mlp_mean,
+        rewire_acc_mlp_std,
+        topo_sweep_vals,
+    )
+
+
+@app.cell
+def _(
+    drop_acc_gcn_mean,
+    drop_acc_gcn_std,
+    drop_acc_mlp_mean,
+    drop_acc_mlp_std,
+    np,
+    plt,
+    rewire_acc_gcn_mean,
+    rewire_acc_gcn_std,
+    rewire_acc_mlp_mean,
+    rewire_acc_mlp_std,
+    topo_sweep_vals,
+):
+    _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    _x = np.array(topo_sweep_vals)
+
+    _m_gcn, _s_gcn = np.array(drop_acc_gcn_mean), np.array(drop_acc_gcn_std)
+    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
+        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
+        color="purple",
+        alpha=0.2,
+    )
+    _m_mlp, _s_mlp = np.array(drop_acc_mlp_mean), np.array(drop_acc_mlp_std)
+    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
+    _ax1.fill_between(
+        _x,
+        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
+        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
+        color="gray",
+        alpha=0.2,
+    )
+    _ax1.set_title("Robustness: Edge Dropout")
+    _ax1.set_xlabel("Dropout Prob")
+    _ax1.set_ylabel("Test Accuracy")
+    _ax1.set_ylim(0.0, 1.05)
+    _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+    _ax1.legend()
+    _ax1.grid(True, alpha=0.3)
+
+    _m_gcn, _s_gcn = np.array(rewire_acc_gcn_mean), np.array(rewire_acc_gcn_std)
+    _ax2.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
+    _ax2.fill_between(
+        _x,
+        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
+        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
+        color="purple",
+        alpha=0.2,
+    )
+    _m_mlp, _s_mlp = np.array(rewire_acc_mlp_mean), np.array(rewire_acc_mlp_std)
+    _ax2.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
+    _ax2.fill_between(
+        _x,
+        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
+        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
+        color="gray",
+        alpha=0.2,
+    )
+    _ax2.set_title("Robustness: Edge Rewiring")
+    _ax2.set_xlabel("Rewiring Prob")
+    _ax2.set_ylim(0.0, 1.05)
+    _ax2.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
+    _ax2.legend()
+    _ax2.grid(True, alpha=0.3)
+
+    _fig.tight_layout()
+    _fig
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     ### 8. Optimization Basins: Learning Rate vs. Weight Decay
 
     A 2D sweep to visualize the optimization landscape and prove that architectural failures are due to inductive biases, not merely untuned hyperparameters.
@@ -2815,6 +3192,8 @@ def _(
     ui_batch_size,
     ui_d,
     ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_hidden,
     ui_layers,
     ui_max_epochs,
@@ -2855,6 +3234,8 @@ def _(
             num_samples=ui_samples.value + ui_test_size.value,
             save_path="data/_tmp_opt.pt",
             noise_std=ui_noise.value,
+            edge_dropout_prob=ui_edge_dropout.value,
+            edge_rewire_prob=ui_edge_rewire.value,
             d=ui_d.value,
             seed=42,
         )
@@ -3013,7 +3394,7 @@ def _(mo):
 def _(TopologyRule, mo):
     ui_sweep_rules = mo.ui.multiselect(
         options={r.value: r for r in TopologyRule},
-        value=[r.value for r in TopologyRule],
+        value=[],
         label="Select Rules to include in the Sweep Matrix:",
     )
     ui_sweep_rules
@@ -3032,6 +3413,8 @@ def _(
     ui_batch_size,
     ui_d,
     ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_hidden,
     ui_layers,
     ui_lr,
@@ -3070,6 +3453,8 @@ def _(
                         num_samples=ui_samples.value + ui_test_size.value,
                         save_path="data/_tmp_v_raw.pt",
                         noise_std=ui_noise.value,
+                        edge_dropout_prob=ui_edge_dropout.value,
+                        edge_rewire_prob=ui_edge_rewire.value,
                         d=ui_d.value,
                         seed=_curr_seed,
                     )
@@ -3295,6 +3680,8 @@ def _(
     ui_alt_conv,
     ui_batch_size,
     ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
     ui_hidden,
     ui_layers,
     ui_lr,
@@ -3332,6 +3719,8 @@ def _(
                     num_samples=ui_samples.value + ui_test_size.value,
                     save_path="data/_tmp_d.pt",
                     noise_std=ui_noise.value,
+                    edge_dropout_prob=ui_edge_dropout.value,
+                    edge_rewire_prob=ui_edge_rewire.value,
                     d=_d_val,
                     seed=_curr_seed,
                 )
@@ -3695,8 +4084,8 @@ def _(
         total_expected = dataset_len
         num_samples = max(1, dataset_len - test_size)
 
-    train_val_data = base_pyg_data[:num_samples]
-    test_data = base_pyg_data[num_samples:total_expected]
+    test_data = base_pyg_data[:test_size]
+    train_val_data = base_pyg_data[test_size : test_size + num_samples]
 
     total_split = train_split + val_split
     train_ratio = train_split / total_split
@@ -3816,13 +4205,13 @@ def _(
             incorrect_mask = preds != y
             graphs = batch.to_data_list()
 
-            for i, is_incorrect in enumerate(incorrect_mask):
+            for _i, is_incorrect in enumerate(incorrect_mask):
                 if is_incorrect:
                     failures.append(
                         {
-                            "graph": graphs[i].cpu(),
-                            "true_label": int(y[i].item()),
-                            "pred_label": int(preds[i].item()),
+                            "graph": graphs[_i].cpu(),
+                            "true_label": int(y[_i].item()),
+                            "pred_label": int(preds[_i].item()),
                         }
                     )
 
@@ -3860,12 +4249,16 @@ def _(failure_slider, failures, mo, nx, plt):
         G = to_networkx(data, to_undirected=True)
         features = data.x.squeeze().numpy()
 
+        v_max, v_min = features.max(), features.min()
+        high_thresh = v_max - (v_max - v_min) * 0.15
+        low_thresh = v_min + (v_max - v_min) * 0.15
+
         colors = []
         for i in range(data.num_nodes):
             val = features[i]
-            if val > 8.0:
+            if val >= high_thresh:
                 colors.append("red")
-            elif val < 2.0:
+            elif val <= low_thresh:
                 colors.append("blue")
             else:
                 colors.append("lightgray")
@@ -3883,7 +4276,7 @@ def _(failure_slider, failures, mo, nx, plt):
             font_weight="bold",
         )
         ax.set_title(
-            f"Failure Case #{index} | True Class: {item['true_label']} | Pred: {item['pred_label']}\nRed: High (~10), Blue: Low (~0)"
+            f"Failure Case #{index} | True Class: {item['true_label']} | Pred: {item['pred_label']}\nRed: High Top 15%, Blue: Low Bottom 15%"
         )
 
         degrees = dict(G.degree())

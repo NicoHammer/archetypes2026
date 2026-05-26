@@ -46,7 +46,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         if line_length not in (3, 4):
             raise ValueError(f"line_length must be 3 or 4, got {line_length}")
 
-        self.size = size if size is not None else config.data.num_samples
+        self.size = size if size is not None else (config.data.num_samples + config.data.test_size)
         self.noise_std = noise_std
         self.seed = seed
         self.brightness = brightness

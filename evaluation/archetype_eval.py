@@ -67,6 +67,9 @@ SUPPORTED_MODEL_ARCHETYPE = {
     
     ("rnn", "sequential"),
     ("rnn", "spatial"),
+    ("rnn", "relational"),
+    ("rnn", "transformer"),
+    ("rnn", "mlp_example"),
 }
 
 
@@ -309,13 +312,16 @@ def _build_model(
             learning_rate=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
+            archetype=archetype,
         )
 
     else:
         raise NotImplementedError(f"Model '{model_name}' is not implemented yet.")
 
-    if model_name in ("mlp", "transformer", "rnn"):
+    if model_name in ("mlp", "transformer"):
         model.example_input_array = torch.randn(1, config.data.input_dim)
+    elif model_name == "rnn":
+        model.example_input_array = torch.randn(1, model.seq_len, model.input_size)
     elif model_name == "cnn":
         grid_size = int(config.data.input_dim ** 0.5)
         model.example_input_array = torch.randn(1, 1, grid_size, grid_size)

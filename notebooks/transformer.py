@@ -4,8 +4,8 @@ __generated_with = "0.23.3"
 app = marimo.App()
 
 
-@app.cell
-def _():
+app._unparsable_cell(
+    r"""
     import marimo as mo
     import sys
     import torch
@@ -27,12 +27,16 @@ def _():
     return (
         EvalResult,
         Transformer,
+        _ensure_translated_dataset,
         config,
         evaluate_pair,
         mo,
         save_run_results,
         torch,
     )
+    """,
+    name="_"
+)
 
 
 @app.cell
@@ -224,19 +228,47 @@ def _(mo):
     return
 
 
-@app.cell
-def _(config, mo):
-    _t = config.transformer
-    n_tokens_ui = mo.ui.number(start=4, stop=32, step=2, value=_t.n_tokens, label="n_tokens")
-    d_model_ui = mo.ui.number(start=8, stop=256, step=8, value=_t.d_model, label="d_model")
-    n_heads_ui = mo.ui.number(start=1, stop=8, step=1, value=_t.n_heads, label="n_heads")
-    n_layers_ui = mo.ui.number(start=1, stop=5, step=1, value=_t.n_layers, label="n_layers")
-    dim_ff_ui = mo.ui.number(start=16, stop=512, step=16, value=_t.dim_feedforward, label="dim_feedforward")
-    dropout_ui = mo.ui.number(start=0.0, stop=0.5, step=0.05, value=_t.dropout, label="dropout")
-    use_mlp_ui = mo.ui.switch(value=_t.use_mlp, label="use_mlp")
+app._unparsable_cell(
+    r"""
+    _targets = config.parameter_targets
+    _target_opts = {str(t): t for t in _targets}
+    _target_opts["(defaults)"] = None
+
+    target_pick = mo.ui.dropdown(
+        options=_target_opts,
+        value='20000',
+        label="parameter budget",
+    )
+    n_tokens_ui = mo.ui.number(start=4, stop=32, step=2, value=config.transformer.n_tokens, label="n_tokens")
+
+    mo.vstack([target_pick, n_tokens_ui])
+    return n_tokens_ui, target_pick
+    """,
+    name="_"
+)
+
+
+app._unparsable_cell(
+    r"""
+    def _current_hp(target):
+        if target is not None and target in config.transformer.sweep:
+            return config.transformer.sweep[target]
+        return TransformerHyperparams()
+
+    _hp = _current_hp(target_pick.value)
+    d_model_ui = mo.ui.number(start=8, stop=256, step=8, value=_hp.d_model, label="d_model")
+    n_heads_ui = mo.ui.number(start=1, stop=8, step=1, value=_hp.n_heads, label="n_heads")
+    n_layers_ui = mo.ui.number(start=1, stop=6, step=1, value=_hp.n_layers, label="n_layers")
+    dim_ff_ui = mo.ui.number(start=16, stop=512, step=16, value=_hp.dim_feedforward, label="dim_feedforward")
+    dropout_ui = mo.ui.number(start=0.0, stop=0.5, step=0.05, value=config.transformer.dropout, label="dropout")
+    use_mlp_ui = mo.ui.switch(value=config.transformer.use_mlp, label="use_mlp (FFN in encoder layers)")
+
+    save_sweep_btn = mo.ui.run_button(label="Save to sweep")
+    delete_sweep_btn = mo.ui.run_button(label="Delete entry")
+
     mo.vstack([
-        mo.md("## Transformer Config"),
-        mo.hstack([n_tokens_ui, d_model_ui, n_heads_ui, n_layers_ui]),
+        mo.md("## Transformer Sweep Config"),
+        mo.hstack([d_model_ui, n_heads_ui, n_layers_ui]),
         mo.hstack([dim_ff_ui, dropout_ui, use_mlp_ui]),
         mo.md("_Changes apply immediately to the architecture summary, smoke test, and all training runs below._"),
     ])
@@ -246,9 +278,12 @@ def _(config, mo):
         dropout_ui,
         n_heads_ui,
         n_layers_ui,
-        n_tokens_ui,
+        save_sweep_btn,
         use_mlp_ui,
     )
+    """,
+    name="_"
+)
 
 
 @app.cell
@@ -379,6 +414,7 @@ def _(
     mo,
     n_slider,
     second_dataset_pick,
+    target_pick,
 ):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -388,6 +424,7 @@ def _(
     _e = int(e_dropdown.value)
     _ds2 = second_dataset_pick.value
     _patience = int(matrix_patience_ui.value)
+    _target = target_pick.value
 
     _MODELS = ["mlp", "transformer", "cnn", "rnn", "gcn"]
 
@@ -411,6 +448,7 @@ def _(
                 seed=42,
                 force_regenerate=force_regenerate,
                 patience=_patience,
+                target_params=_target,
             )
         except Exception as exc:
             return EvalResult(model=model_name, archetype=archetype, status="error", note=str(exc))
@@ -424,7 +462,7 @@ def _(
     matrix_e = _e
 
     config.data.num_workers = _orig_workers
-    return ThreadPoolExecutor, matrix_ds2, matrix_e, matrix_n, matrix_results
+    return matrix_ds2, matrix_e, matrix_n, matrix_results
 
 
 app._unparsable_cell(
@@ -685,6 +723,7 @@ def _(
     model_pick,
     n_slider2,
     run_button2,
+    target_pick,
 ):
     mo.stop(not run_button2.value, mo.md("_Configure and press **Run**._"))
 
@@ -701,6 +740,8 @@ def _(
         force_regenerate=True,
         min_val_metric=float(min_acc_slider.value),
         patience=int(dd_patience_ui.value),
+        target_params=target_pick.value,
+        generative=True,
     )
 
     config.data.num_workers = _orig2
@@ -964,14 +1005,15 @@ def _(
     sl_model_pick,
     sl_n_slider,
     sl_run_button,
+    target_pick,
 ):
     import lightning.pytorch as pl
     import pandas as pd
     from evaluation.archetype_eval import (
         ArchetypeDataModule,
         _build_model,
-        _ensure_translated_dataset,
         _get_trainer_callbacks,
+        _ensure_translated_dataset,
     )
     from lightning.pytorch.loggers import CSVLogger
 
@@ -986,13 +1028,11 @@ def _(
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             loss_val = None
-            # outputs from training_step is the loss tensor
             if isinstance(outputs, dict):
                 loss_val = outputs.get("loss")
             elif hasattr(outputs, "item"):
                 loss_val = outputs
             else:
-                # try reading from logged metrics
                 loss_val = trainer.callback_metrics.get("train_loss")
             if loss_val is not None:
                 try:
@@ -1023,17 +1063,26 @@ def _(
     _translated_path = _ensure_translated_dataset(
         model_name=_sl_model,
         archetype=_sl_ds,
-        num_samples=_sl_n,
         force_regenerate=True,
+        seed=42,
+        num_samples=_sl_n,
+    )
+    _translated_test_path = _ensure_translated_dataset(
+        model_name=_sl_model,
+        archetype=_sl_ds,
+        force_regenerate=True,
+        seed=42 + 2 * 10**9,
+        num_samples=2048,
     )
     _datamodule = ArchetypeDataModule(
         translated_dataset_path=_translated_path,
+        translated_test_path=_translated_test_path,
         batch_size=32,
         seed=42,
         model_name=_sl_model,
     )
     _task_type = "regression" if _sl_ds == "mathematical" else "classification"
-    _model_obj = _build_model(_sl_model, _task_type)
+    _model_obj = _build_model(_sl_model, _task_type, target_params=target_pick.value)
 
     _step_cb = StepMetricsCallback()
     _logger_sl = CSVLogger(save_dir="logs", name=f"{_sl_model}_{_sl_ds}_steplog")
@@ -1047,6 +1096,7 @@ def _(
         enable_progress_bar=True,
         callbacks=[_step_cb] + _get_trainer_callbacks(),
         gradient_clip_val=1.0,
+        reload_dataloaders_every_n_epochs=1,
     )
     _trainer_sl.fit(_model_obj, datamodule=_datamodule)
 
@@ -1192,6 +1242,7 @@ def _(
     sweep_patience_ui,
     sweep_run_button,
     sweep_sizes_pick,
+    target_pick,
 ):
     mo.stop(not sweep_run_button.value, mo.md("_Select sizes and press **Run sweep**._"))
     mo.stop(not sweep_sizes_pick.value, mo.md("_Select at least one sample size._"))
@@ -1201,6 +1252,7 @@ def _(
     _sw_epochs = int(sweep_epochs_ui.value)
     _sw_sizes = sorted(sweep_sizes_pick.value)
     _sw_patience = int(sweep_patience_ui.value)
+    _sw_target = target_pick.value
 
     _orig_sw = config.data.num_workers
     config.data.num_workers = 0
@@ -1217,6 +1269,8 @@ def _(
                 seed=42,
                 force_regenerate=True,
                 patience=_sw_patience,
+                target_params=_sw_target,
+                generative=True,
             )
             save_run_results(
                 _r,
@@ -1365,6 +1419,275 @@ def _(
 @app.cell
 def _(mo):
     mo.md("""
+    ## Parameter Budget Sweep
+
+    Train across **all saved sweep presets** for a given model and dataset.
+    Each preset defines a different hyperparameter configuration (d_model, n_heads, etc.)
+    keyed by a target parameter count. Results show how accuracy scales with model size.
+
+    To add presets, use the **Transformer Sweep Config** section above: pick a parameter budget
+    from the dropdown, adjust sliders, and press **Save to sweep**.
+    """)
+    return
+
+
+@app.cell
+def _(config, mo):
+    ps_model_pick = mo.ui.dropdown(
+        options=["mlp", "transformer", "cnn", "rnn", "gcn"],
+        value="transformer",
+        label="model",
+    )
+    ps_dataset_pick = mo.ui.dropdown(
+        options=["mlp_example", "transformer", "xor", "pairwise"],
+        value="pairwise",
+        label="dataset",
+    )
+    ps_n_slider = mo.ui.slider(start=128, stop=4096, step=128, value=1024, label="num_samples")
+    ps_epochs_ui = mo.ui.slider(start=1, stop=300, step=1, value=100, label="epochs")
+    ps_patience_ui = mo.ui.slider(start=5, stop=50, step=5, value=20, label="patience")
+    ps_run_button = mo.ui.run_button(label="Run all presets")
+
+    _sweep_info = {name: getattr(config, name) for name in ["mlp", "transformer", "cnn", "rnn", "gcn"]
+                   if hasattr(getattr(config, name, None), "sweep")}
+    _info_lines = []
+    for _name, _cfg in _sweep_info.items():
+        _keys = sorted(_cfg.sweep.keys()) if _cfg.sweep else []
+        _info_lines.append(f"- **{_name}**: {len(_keys)} preset(s) — {[f'{k:,}' for k in _keys]}")
+
+    mo.vstack([
+        mo.hstack([ps_model_pick, ps_dataset_pick]),
+        mo.hstack([ps_n_slider, ps_epochs_ui, ps_patience_ui]),
+        ps_run_button,
+        mo.md("### Saved presets per model\n" + "\n".join(_info_lines)),
+    ])
+    return (
+        ps_dataset_pick,
+        ps_epochs_ui,
+        ps_model_pick,
+        ps_n_slider,
+        ps_patience_ui,
+        ps_run_button,
+    )
+
+
+@app.cell
+def _(
+    EvalResult,
+    config,
+    evaluate_pair,
+    mo,
+    ps_dataset_pick,
+    ps_epochs_ui,
+    ps_model_pick,
+    ps_n_slider,
+    ps_patience_ui,
+    ps_run_button,
+    save_run_results,
+):
+    mo.stop(not ps_run_button.value, mo.md("_Press **Run all presets** to train every saved sweep entry._"))
+
+    _ps_model = ps_model_pick.value
+    _ps_ds = ps_dataset_pick.value
+    _ps_n = int(ps_n_slider.value)
+    _ps_e = int(ps_epochs_ui.value)
+    _ps_patience = int(ps_patience_ui.value)
+
+    _model_cfg = getattr(config, _ps_model, None)
+    if _model_cfg is None or not hasattr(_model_cfg, "sweep") or not _model_cfg.sweep:
+        mo.stop(True, mo.md(f"_No sweep presets saved for **{_ps_model}**. Add some in the config section above._"))
+
+    _orig_ps = config.data.num_workers
+    config.data.num_workers = 0
+    config.data.num_samples = _ps_n
+
+    ps_results = {}
+    ps_param_counts = {}
+    for _target in sorted(_model_cfg.sweep.keys()):
+        try:
+            _r = evaluate_pair(
+                model_name=_ps_model,
+                archetype=_ps_ds,
+                epochs=_ps_e,
+                batch_size=32,
+                seed=42,
+                force_regenerate=True,
+                patience=_ps_patience,
+                target_params=_target,
+                generative=True,
+            )
+            save_run_results(
+                _r,
+                archetype=_ps_ds,
+                num_samples=_ps_n,
+                epochs=_ps_e,
+                batch_size=32,
+                seed=42,
+                patience=_ps_patience,
+                extra={"sweep_type": "param_budget", "target_params": _target},
+            )
+            ps_results[_target] = _r
+            if _r.model_obj is not None:
+                ps_param_counts[_target] = sum(p.numel() for p in _r.model_obj.parameters() if p.requires_grad)
+        except Exception as _exc:
+            ps_results[_target] = EvalResult(
+                model=_ps_model, archetype=_ps_ds, target_params=_target,
+                status="error", note=str(_exc),
+            )
+
+    config.data.num_workers = _orig_ps
+
+    ps_model_label = _ps_model
+    ps_dataset_label = _ps_ds
+    ps_n_used = _ps_n
+    ps_epochs_used = _ps_e
+    ps_targets_used = sorted(_model_cfg.sweep.keys())
+    return (
+        ps_dataset_label,
+        ps_epochs_used,
+        ps_model_label,
+        ps_n_used,
+        ps_param_counts,
+        ps_results,
+        ps_targets_used,
+    )
+
+
+@app.cell
+def _(
+    mo,
+    np,
+    ps_dataset_label,
+    ps_epochs_used,
+    ps_model_label,
+    ps_n_used,
+    ps_param_counts,
+    ps_results,
+    ps_targets_used,
+):
+    _ok = [t for t in ps_targets_used if ps_results.get(t) and ps_results[t].status == "ok"]
+
+    def _best_val(r):
+        if r.metrics_df is None:
+            return None, None
+        df = r.metrics_df
+        val = df.dropna(subset=["val_metric"]).sort_values("val_metric", ascending=False)
+        if val.empty:
+            return None, None
+        return float(val.iloc[0]["val_metric"]), float(val.iloc[0]["val_loss"]) if "val_loss" in val.columns else None
+
+    def _row(t):
+        r = ps_results[t]
+        if r.status != "ok":
+            return f"| {t:,} | — | _{r.status}_ | | | {r.note} |"
+        _va, _vl = _best_val(r)
+        _va_s = f"{_va:.4f}" if _va is not None else "—"
+        _vl_s = f"{_vl:.4f}" if _vl is not None else "—"
+        return (f"| {t:,} | {ps_param_counts.get(t, '?'):,} | "
+                f"{r.test_metric:.4f} | {r.test_loss:.4f} | {_va_s} | {_vl_s} |")
+
+    _rows_md = "\n".join(_row(t) for t in ps_targets_used)
+
+    _accs = [ps_results[t].test_metric for t in _ok]
+    _summary = ""
+    if _accs:
+        _summary = f"\n\n**Range:** {min(_accs):.3f} — {max(_accs):.3f} | **Mean:** {np.mean(_accs):.3f} ± {np.std(_accs):.3f}"
+
+    mo.md(f"""
+    ### Results — {ps_model_label} on {ps_dataset_label} | {ps_n_used} samples, {ps_epochs_used} epochs
+
+    | target params | actual params | test acc | test loss | best val acc | best val loss |
+    |---|---|---|---|---|---|
+    {_rows_md}
+    {_summary}
+    """)
+    return
+
+
+@app.cell
+def _(
+    mo,
+    np,
+    plt,
+    ps_dataset_label,
+    ps_epochs_used,
+    ps_model_label,
+    ps_n_used,
+    ps_param_counts,
+    ps_results,
+    ps_targets_used,
+):
+    import matplotlib.cm as _cm_ps
+
+    _ok = [t for t in ps_targets_used if ps_results.get(t) and ps_results[t].status == "ok"]
+
+    plt.close("all")
+
+    if not _ok:
+        _output = mo.md("_No successful runs._")
+    else:
+        _actual = [ps_param_counts.get(t, t) for t in _ok]
+        _accs = [ps_results[t].test_metric for t in _ok]
+        _losses = [ps_results[t].test_loss for t in _ok]
+
+        _fig_ps, (_ax_acc, _ax_loss, _ax_conv) = plt.subplots(1, 3, figsize=(16, 4.5))
+        _fig_ps.suptitle(
+            f"Parameter budget sweep — {ps_model_label} on {ps_dataset_label}\n"
+            f"{ps_n_used} samples, {ps_epochs_used} epochs",
+            fontweight="bold", fontsize=11,
+        )
+
+        _ax_acc.plot(_actual, _accs, "o-", color="#FF9800", linewidth=2, markersize=8)
+        for _x, _y, _t in zip(_actual, _accs, _ok):
+            _ax_acc.annotate(f"{_y:.3f}\n({_x:,}p)", (_x, _y),
+                             textcoords="offset points", xytext=(0, 10),
+                             ha="center", fontsize=7.5)
+        _ax_acc.set_xlabel("actual parameters")
+        _ax_acc.set_ylabel("test accuracy")
+        _ax_acc.set_title("Accuracy vs model size", fontweight="bold")
+        _ax_acc.set_ylim(0, 1)
+        _ax_acc.axhline(0.5, color="gray", linestyle="--", alpha=0.4)
+        _ax_acc.grid(True, alpha=0.25)
+
+        _ax_loss.plot(_actual, _losses, "o-", color="#E91E63", linewidth=2, markersize=8)
+        for _x, _y in zip(_actual, _losses):
+            _ax_loss.annotate(f"{_y:.3f}", (_x, _y),
+                              textcoords="offset points", xytext=(0, 10),
+                              ha="center", fontsize=7.5)
+        _ax_loss.set_xlabel("actual parameters")
+        _ax_loss.set_ylabel("test loss")
+        _ax_loss.set_title("Loss vs model size", fontweight="bold")
+        _ax_loss.grid(True, alpha=0.25)
+
+        _cmap = _cm_ps.viridis
+        _norm_vals = np.linspace(0.2, 0.85, len(_ok))
+        for _idx, _t in enumerate(_ok):
+            _r = ps_results[_t]
+            if _r.metrics_df is not None:
+                _df = _r.metrics_df.dropna(subset=["val_metric"]).sort_values("epoch")
+                if not _df.empty:
+                    _lbl = f"{ps_param_counts.get(_t, _t):,}p"
+                    _ax_conv.plot(_df["epoch"], _df["val_metric"],
+                                  linewidth=2, marker="o", markersize=2,
+                                  color=_cmap(_norm_vals[_idx]), label=_lbl)
+        _ax_conv.set_xlabel("epoch")
+        _ax_conv.set_ylabel("val accuracy")
+        _ax_conv.set_title("Convergence by model size", fontweight="bold")
+        _ax_conv.set_ylim(0, 1)
+        _ax_conv.axhline(0.5, color="gray", linestyle="--", alpha=0.4)
+        _ax_conv.legend(fontsize=7)
+        _ax_conv.grid(True, alpha=0.25)
+
+        plt.tight_layout()
+        _output = _fig_ps
+
+    _output
+    return
+
+
+@app.cell
+def _(mo):
+    mo.md("""
     ## Statistical Significance (Multi-Seed)
 
     Train the selected model/dataset N times with different seeds to estimate
@@ -1397,34 +1720,11 @@ def _(mo):
         ms_patience_ui,
         ms_run_button,
     ])
-    return (
-        ms_dataset_pick,
-        ms_epochs_ui,
-        ms_model_pick,
-        ms_n_slider,
-        ms_patience_ui,
-        ms_run_button,
-        ms_seeds_ui,
-    )
+    return
 
 
-@app.cell
-def _(
-    EvalResult,
-    ThreadPoolExecutor,
-    config,
-    evaluate_pair,
-    mo,
-    ms_dataset_pick,
-    ms_epochs_ui,
-    ms_model_pick,
-    ms_n_slider,
-    ms_patience_ui,
-    ms_run_button,
-    ms_seeds_ui,
-    save_run_results,
-):
-
+app._unparsable_cell(
+    r"""
     mo.stop(not ms_run_button.value, mo.md("_Configure and press **Run multi-seed**._"))
 
     _ms_model = ms_model_pick.value
@@ -1433,6 +1733,7 @@ def _(
     _ms_e = int(ms_epochs_ui.value)
     _ms_num_seeds = int(ms_seeds_ui.value)
     _ms_patience = int(ms_patience_ui.value)
+    _ms_target = target_pick.value
 
     _orig_ms = config.data.num_workers
     config.data.num_workers = 0
@@ -1453,8 +1754,10 @@ def _(
                 batch_size=32,
                 num_samples=_ms_n,
                 seed=seed_i,
-                force_regenerate=False,
+                force_regenerate=True,
                 patience=_ms_patience,
+                target_params=_ms_target,
+                generative=True,
             )
             save_run_results(
                 _r,
@@ -1491,6 +1794,9 @@ def _(
         ms_num_seeds_used,
         ms_results,
     )
+    """,
+    name="_"
+)
 
 
 @app.cell
@@ -1628,8 +1934,7 @@ def _(dd_dataset_name, dd_model_name, dd_result, mo, plt):
         _n_heads = _model_attn.hparams.n_heads
         _n_tok_attn = _model_attn.hparams.n_tokens + 1  # +1 for CLS
 
-        # Build a sample input from the dataset
-        from evaluation.archetype_eval import _ensure_translated_dataset
+        # Build a sample input by generating data directly (no file dependency)
         import torch as _torch
 
         _trans_path = _ensure_translated_dataset(
@@ -1662,9 +1967,12 @@ def _(dd_dataset_name, dd_model_name, dd_result, mo, plt):
                 )
                 _all_attn.append(_attn_w.cpu().numpy())  # (B, n_tok+1, n_tok+1)
                 # Continue through the rest of the encoder layer manually
-                _current = _layer.norm1(_current + _layer.dropout1(_attn_out))
-                _ff_out = _layer.linear2(_layer.dropout(_layer.activation(_layer.linear1(_current))))
-                _current = _layer.norm2(_current + _layer.dropout2(_ff_out))
+                if hasattr(_layer, "linear"):
+                    _current = _layer.norm1(_current + _layer.dropout1(_attn_out)) if hasattr(_layer, "norm1") else _layer.norm(_current + _layer.dropout(_attn_out))
+                    _ff_out = _layer.linear2(_layer.dropout(_layer.activation(_layer.linear(_current))))
+                    _current = _layer.norm2(_current + _layer.dropout2(_ff_out)) if hasattr(_layer, "norm2") else _layer.norm(_current + _layer.dropout(_ff_out))
+                else:
+                    _current = _layer.norm(_current + _layer.dropout(_attn_out))
 
         # Plot: one row per layer, one col per sample (up to 4 samples)
         _n_show = min(4, _B)

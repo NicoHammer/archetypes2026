@@ -15,16 +15,18 @@ import torch
 from joblib import Parallel, delayed
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch.utils.data import DataLoader, Dataset, Subset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gcn_gen import generate_gcn_dataset
-from data_generation.mlp_example_gen import generate_mlp_example_dataset
-from data_generation.transformer_gen import generate_transformer_dataset
-from data_generation.xor_gen import generate_xor_dataset
-from data_generation.pairwise_dir_gen import generate_pairwise_dir_dataset
+from data_generation.kan_gen import generate_kan_dataset
+from data_generation.mlp_example_gen import MLPExampleDataset, generate_mlp_example_dataset
+from data_generation.pairwise_dir_gen import PairwiseDirectionDataset, generate_pairwise_dir_dataset
+from data_generation.rnn_gen import RNNDataset
+from data_generation.transformer_gen import TransformerDataset, generate_transformer_dataset
+from data_generation.xor_gen import XORDataset, generate_xor_dataset
 from models.cnn import CNN, SimpleCNN
 from models.gcn import GCN
 from models.mlp import MLP
@@ -118,16 +120,143 @@ class TupleDataset(Dataset):
         return x_tensor, y_tensor
 
 
+class _GenerativeRawDataset(Dataset):
+    """Wraps a lazy archetype dataset, applying trivial translation per item."""
+
+    def __init__(self, raw_dataset: Dataset) -> None:
+        self.raw = raw_dataset
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        item = self.raw[idx]
+        x = torch.as_tensor(item[0], dtype=torch.float32).flatten()
+        y = torch.as_tensor(int(item[1]), dtype=torch.float32)
+        return x, y
+
+
+class GenerativeDataModule(pl.LightningDataModule):
+    """DataModule that pre-generates unique training data for every epoch.
+
+    All training samples (train_size * max_epochs) are created once in
+    setup(). Each epoch slices its own chunk so the model never reuses
+    samples, but there is no per-epoch regeneration overhead.
+
+    Val and test sets use separate seed ranges and are fixed across epochs.
+
+    Only supports models with trivial translation (flatten + int label):
+    transformer, mlp, rnn.
+    """
+
+    _DATASET_CLASSES: dict[str, type[Dataset]] = {
+        "mlp_example": MLPExampleDataset,
+        "transformer": TransformerDataset,
+        "xor": XORDataset,
+        "pairwise": PairwiseDirectionDataset,
+        "sequential": RNNDataset,
+    }
+
+    _TRIVIAL_MODELS = {"transformer", "mlp", "rnn"}
+
+    def __init__(
+        self,
+        archetype: str,
+        model_name: str,
+        train_size: int,
+        max_epochs: int,
+        val_size: int,
+        test_size: int,
+        batch_size: int,
+        base_seed: int = 42,
+    ) -> None:
+        super().__init__()
+        if archetype not in self._DATASET_CLASSES:
+            raise ValueError(
+                f"Generative mode not supported for archetype '{archetype}'. "
+                f"Supported: {sorted(self._DATASET_CLASSES)}"
+            )
+        if model_name not in self._TRIVIAL_MODELS:
+            raise ValueError(
+                f"Generative mode not supported for model '{model_name}'. "
+                f"Supported: {sorted(self._TRIVIAL_MODELS)}"
+            )
+        self.archetype = archetype
+        self.model_name = model_name
+        self.train_size = train_size
+        self.max_epochs = max_epochs
+        self.val_size = val_size
+        self.test_size = test_size
+        self.batch_size = batch_size
+        self.base_seed = base_seed
+        self._dataset_cls = self._DATASET_CLASSES[archetype]
+        self.train_ds: TupleDataset | None = None
+        self.val_ds: TupleDataset | None = None
+        self.test_ds: TupleDataset | None = None
+
+    def _make_dataset(self, size: int, seed: int) -> TupleDataset:
+        print(f"Pre-generating {size} samples (seed={seed}) for '{self.archetype}'...")
+        raw = self._dataset_cls(size=size, seed=seed)
+        samples = []
+        for i in range(size):
+            item = raw[i]
+            x = torch.as_tensor(item[0], dtype=torch.float32).flatten()
+            y = torch.as_tensor(int(item[1]), dtype=torch.float32)
+            samples.append((x, y))
+        return TupleDataset(samples)
+
+    def setup(self, stage: str | None = None) -> None:
+        if self.train_ds is None:
+            self.train_ds = self._make_dataset(
+                self.train_size * self.max_epochs, self.base_seed
+            )
+        if self.val_ds is None:
+            self.val_ds = self._make_dataset(self.val_size, self.base_seed + 10**9)
+        if self.test_ds is None:
+            self.test_ds = self._make_dataset(self.test_size, self.base_seed + 2 * 10**9)
+
+    def train_dataloader(self) -> DataLoader:
+        epoch = self.trainer.current_epoch
+        start = epoch * self.train_size
+        end = start + self.train_size
+        epoch_ds = Subset(self.train_ds, range(start, end))
+        return DataLoader(
+            epoch_ds,
+            batch_size=self.batch_size,
+            shuffle=True,
+            num_workers=config.data.num_workers,
+            persistent_workers=config.data.num_workers > 0,
+        )
+
+    def val_dataloader(self) -> DataLoader:
+        return DataLoader(
+            self.val_ds,
+            batch_size=self.batch_size,
+            shuffle=False,
+            num_workers=config.data.num_workers,
+            persistent_workers=config.data.num_workers > 0,
+        )
+
+    def test_dataloader(self) -> DataLoader:
+        return DataLoader(
+            self.test_ds,
+            batch_size=self.batch_size,
+            shuffle=False,
+            num_workers=config.data.num_workers,
+            persistent_workers=config.data.num_workers > 0,
+        )
+
+
 class ArchetypeDataModule(pl.LightningDataModule):
     """LightningDataModule that handles split and DataLoader creation."""
 
     def __init__(
         self,
         translated_dataset_path: Path,
-        translated_test_path: Path,
         batch_size: int,
         seed: int,
         model_name: str,
+        translated_test_path: Path | None = None,
     ) -> None:
         super().__init__()
         self.translated_dataset_path = translated_dataset_path
@@ -147,32 +276,78 @@ class ArchetypeDataModule(pl.LightningDataModule):
         ):
             return
 
-        # Load main train/val samples
-        main_samples = torch.load(self.translated_dataset_path, weights_only=False)
-        # Load separate unseen test samples
-        test_samples = torch.load(self.translated_test_path, weights_only=False)
+        if self.translated_test_path is not None:
+            # Load main train/val samples
+            main_samples = torch.load(self.translated_dataset_path, weights_only=False)
+            # Load separate unseen test samples
+            test_samples = torch.load(self.translated_test_path, weights_only=False)
 
-        if self.model_name == "gcn":
-            train_val_dataset = main_samples
-            test_dataset = test_samples
+            if self.model_name == "gcn":
+                train_val_dataset = main_samples
+                test_dataset = test_samples
+            else:
+                train_val_dataset = TupleDataset(main_samples)
+                test_dataset = TupleDataset(test_samples)
+
+            dataset_len = len(train_val_dataset)
+            if dataset_len < 2:
+                raise ValueError("Need at least 2 samples to split into train/val.")
+
+            generator = torch.Generator().manual_seed(self.seed)
+
+            train_size = max(1, int(dataset_len * config.data.train_split))
+            val_size = dataset_len - train_size
+
+            self.train_ds, self.val_ds = random_split(
+                train_val_dataset, [train_size, val_size], generator=generator
+            )
+            self.test_ds = test_dataset
         else:
-            train_val_dataset = TupleDataset(main_samples)
-            test_dataset = TupleDataset(test_samples)
+            # Standard train/val/test split from a single dataset
+            samples = torch.load(self.translated_dataset_path, weights_only=False)
+            if self.model_name == "gcn":
+                dataset = samples
+            else:
+                dataset = TupleDataset(samples)
 
-        dataset_len = len(train_val_dataset)
-        if dataset_len < 2:
-            raise ValueError("Need at least 2 samples to split into train/val.")
+            dataset_len = len(dataset)
+            if dataset_len < 3:
+                raise ValueError("Need at least 3 samples to split into train/val/test.")
 
-        generator = torch.Generator().manual_seed(self.seed)
+            generator = torch.Generator().manual_seed(self.seed)
 
-        train_size = max(1, int(dataset_len * config.data.train_split))
-        val_size = dataset_len - train_size
+            train_size = max(1, int(dataset_len * config.data.train_split))
+            val_size = max(1, int(dataset_len * config.data.val_split))
+            remaining = dataset_len - train_size - val_size
 
+<<<<<<< HEAD
 
         self.train_ds, self.val_ds = random_split(
             train_val_dataset, [train_size, val_size], generator=generator
         )
         self.test_ds = test_dataset
+=======
+            if remaining <= 0:
+                deficit = 1 - remaining
+                trim_train = min(deficit, max(0, train_size - 1))
+                train_size -= trim_train
+                deficit -= trim_train
+                if deficit > 0:
+                    trim_val = min(deficit, max(0, val_size - 1))
+                    val_size -= trim_val
+                    deficit -= trim_val
+                if deficit > 0:
+                    raise ValueError(
+                        "Dataset split configuration leaves no room for test set. "
+                        "Increase dataset size or adjust train/val split."
+                    )
+                remaining = dataset_len - train_size - val_size
+
+            test_size = remaining
+            self.train_ds, self.val_ds, self.test_ds = random_split(
+                dataset, [train_size, val_size, test_size], generator=generator
+            )
+>>>>>>> a2d1062 (Added parameter size sweep to my own notebook)
 
     def train_dataloader(self) -> DataLoader:
         if self.train_ds is None:
@@ -469,6 +644,16 @@ def _ensure_translated_dataset(
                 generate_pairwise_dir_dataset(
                     num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
                 )
+        elif archetype == "mathematical":
+            raw_path = data_dir / f"mathematical_raw_seed{seed}.pt"
+            if force_regenerate or not raw_path.exists():
+                generate_kan_dataset(
+                    save_path=raw_path,
+                    seed=seed,
+                    x_dim=config.kan.x_dim,
+                    y_dim=config.kan.y_dim,
+                    result_dim=config.kan.result_dim,
+                )
         else:
             raise NotImplementedError(
                 f"Generation for archetype '{archetype}' is not implemented yet."
@@ -498,10 +683,95 @@ def _ensure_translated_dataset(
             from translation.to_rnn import translate_rnn_dataset
 
             translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
+        elif model_name == "kan":
+            try:
+                from translation.to_kan import translate_kan_dataset
+                translate_kan_dataset(source_path=raw_path, target_path=translated_path)
+            except ImportError:
+                import shutil
+                shutil.copy(raw_path, translated_path)
         else:
             raise NotImplementedError(
                 f"Translation to model '{model_name}' is not implemented yet."
             )
+
+    return translated_path
+
+
+def _ensure_translated_test_dataset(
+    model_name: str,
+    archetype: str,
+    force_regenerate: bool,
+    seed: int,
+) -> Path:
+    data_dir = Path("data")
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_path = data_dir / f"{archetype}_test_raw.pt"
+    translated_path = data_dir / f"{archetype}_test_to_{model_name}.pt"
+
+    test_seed = seed + 2 * 10**9
+    test_size = 2048
+
+    if force_regenerate or not translated_path.exists() or not raw_path.exists():
+        orig_samples = config.data.num_samples
+        config.data.num_samples = test_size
+
+        try:
+            # 1. Generation (driven by archetype)
+            if archetype == "mlp_example":
+                generate_mlp_example_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            elif archetype == "relational":
+                generate_gcn_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            elif archetype == "spatial":
+                generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            # TODO: Runan - support for multi dim KAN
+            elif archetype == "mathematical":
+                generate_kan_dataset(
+                    save_path=raw_path,
+                    seed=test_seed,
+                    x_dim=config.kan.x_dim,
+                    y_dim=config.kan.y_dim,
+                    result_dim=config.kan.result_dim,
+                )
+            elif archetype == "transformer":
+                generate_transformer_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            elif archetype == "sequential":
+                from data_generation.rnn_gen import generate_rnn_dataset
+                generate_rnn_dataset(num_samples=test_size, save_path=raw_path, seed=test_seed)
+            elif archetype == "xor":
+                generate_xor_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            elif archetype == "pairwise":
+                generate_pairwise_dir_dataset(save_path=raw_path, n=config.data.input_dim, seed=test_seed)
+            else:
+                raise NotImplementedError(
+                    f"Generation for archetype '{archetype}' is not implemented yet."
+                )
+
+            # 2. Translation (driven by model and archetype)
+            if model_name == "mlp":
+                translate_mlp_example_dataset(
+                    source_path=raw_path, target_path=translated_path
+                )
+            elif model_name == "gcn":
+                translate_gcn_dataset(source_path=raw_path, target_path=translated_path)
+            elif model_name == "cnn":
+                translate_cnn_dataset(source_path=raw_path, target_path=translated_path)
+            elif model_name == "kan":
+                translate_kan_dataset(source_path=raw_path, target_path=translated_path)
+            elif model_name == "transformer":
+                translate_transformer_dataset(
+                    source_path=raw_path, target_path=translated_path
+                )
+            elif model_name == "rnn":
+                from translation.to_rnn import translate_rnn_dataset
+                translate_rnn_dataset(source_path=raw_path, target_path=translated_path)
+            else:
+                raise NotImplementedError(
+                    f"Translation to model '{model_name}' is not implemented yet."
+                )
+        finally:
+            config.data.num_samples = orig_samples
 
     return translated_path
 
@@ -518,6 +788,9 @@ def evaluate_pair(
     multi_threaded: bool = False,
     min_val_metric: float = 0.0,
     patience: int | None = None,
+    generative: bool = False,
+    val_size: int = 4096,
+    test_size: int = 4096,
 ) -> EvalResult:
     pl.seed_everything(seed, workers=True)
 
@@ -540,6 +813,7 @@ def evaluate_pair(
             note=f"No hyperparameters defined for target {target_params}.",
         )
 
+    # 1. Generate/load the main dataset (for train and validation)
     translated_path = _ensure_translated_dataset(
         model_name=model_name,
         archetype=archetype,
@@ -547,6 +821,7 @@ def evaluate_pair(
         seed=seed,
         num_samples=config.data.num_samples,
     )
+    # 2. Generate/load the separate unseen test dataset of size 2048
     translated_test_path = _ensure_translated_dataset(
         model_name=model_name,
         archetype=archetype,
@@ -554,6 +829,9 @@ def evaluate_pair(
         seed=seed + 2 * 10**9,
         num_samples=config.data.num_test_samples,
     )
+
+
+    # 3. Always use ArchetypeDataModule with separate test path
     datamodule = ArchetypeDataModule(
         translated_dataset_path=translated_path,
         translated_test_path=translated_test_path,
@@ -592,6 +870,7 @@ def evaluate_pair(
         enable_model_summary=not multi_threaded,  # due to multi-threaded mode
         callbacks=_get_trainer_callbacks(min_val_metric=min_val_metric, patience=patience),
         gradient_clip_val=1.0,
+        reload_dataloaders_every_n_epochs=0,
     )
 
     trainer.fit(model, datamodule=datamodule)

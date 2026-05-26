@@ -102,15 +102,14 @@ def _(np, nx, plt):
         cmap = "coolwarm"
 
         # ==========================================
-        # 1. DEFAULT (Isolated Nodes)
+        # 1. DEFAULT (Single Node, N Features)
         # ==========================================
         fig1, (ax1_native, ax1_graph) = plt.subplots(1, 2, figsize=figsize)
-        fig1.suptitle("Default / MLP Archetype", fontsize=18, fontweight="bold", y=1.08)
+        fig1.suptitle("Default / MLP Archetype", fontsize=18, fontweight="bold", y=1.05)
 
         features_default = np.random.rand(d)
 
         # native: vector (square cells)
-        ax1_native.set_title(f"Native Format (Vector, len={d})", pad=15)
         ax1_native.imshow(features_default.reshape(1, -1), cmap=cmap)
         ax1_native.set_yticks([])
         ax1_native.set_xticks(range(0, d, 2))
@@ -125,24 +124,65 @@ def _(np, nx, plt):
                 fontsize=8,
             )
 
-        # graph: isolated nodes
-        ax1_graph.set_title("Graph Format (Isolated Nodes)", pad=15)
-        G_default = nx.empty_graph(d)
-        pos_def = nx.circular_layout(G_default)
+        # graph: 1 node, N features
+        G_default = nx.empty_graph(1)
+        pos_def = {0: (0, 0)}
+
         nx.draw(
             G_default,
             pos_def,
             ax=ax1_graph,
-            node_color=features_default,
-            cmap=cmap,
-            node_size=500,
+            node_color="lightblue",
+            node_size=1500,
+            node_shape="o",
             edgecolors="black",
         )
-        labels_def = {i: f"{features_default[i]:.1f}" for i in range(d)}
-        nx.draw_networkx_labels(
-            G_default, pos_def, labels=labels_def, ax=ax1_graph, font_size=8
+
+        formatted_vals = [f"{val:.1f}" for val in features_default]
+        chunk_size = 4
+        chunks = [
+            ", ".join(formatted_vals[i : i + chunk_size])
+            for i in range(0, len(formatted_vals), chunk_size)
+        ]
+        vector_label = "[" + ",\n  ".join(chunks) + "]"
+
+        ax1_graph.annotate(
+            vector_label,
+            xy=(0, 0),
+            xycoords="data",
+            xytext=(130, 0),
+            textcoords="offset points",
+            ha="left",
+            va="center",
+            fontsize=9,
+            fontfamily="monospace",
+            arrowprops=dict(
+                arrowstyle="->",
+                lw=2,
+                color="black",
+                shrinkB=22,
+            ),
         )
-        ax1_graph.margins(0.2)
+
+        ax1_graph.set_aspect("equal")
+
+        ax1_graph.set_xlim(-0.3, 1.5)
+        ax1_graph.set_ylim(-0.2, 0.2)
+
+        ax1_native.set_title(
+            f"Native Format (Vector, len={d})",
+            ha="center",
+            va="center",
+            fontsize=12,
+            pad=15,
+        )
+        ax1_graph.set_title(
+            f"Graph Format (1 Node, {d} Features)",
+            ha="center",
+            va="center",
+            fontsize=12,
+            pad=15,
+        )
 
         # ==========================================
         # 2. RELATIONAL (GCN)
@@ -1122,7 +1162,11 @@ def _(mo):
 @app.cell
 def _(mo):
     ui_samples = mo.ui.slider(
-        start=128, stop=4096, step=128, value=1024, label="Base Dataset Size"
+        start=128,
+        stop=4096,
+        step=128,
+        value=1024,
+        label="Joint Train + Val Dataset Size (num_samples)",
     )
     ui_noise = mo.ui.slider(
         start=0.0, stop=2.0, step=0.05, value=0.15, label="Feature Noise (Std)"
@@ -1191,15 +1235,14 @@ def _(mo):
         label="Vector Dimension (d)",
     )
 
-    ui_split = mo.ui.dropdown(
-        options={
-            "80% Train / 10% Val / 10% Test": (0.8, 0.1, 0.1),
-            "70% Train / 15% Val / 15% Test": (0.7, 0.15, 0.15),
-            "50% Train / 25% Val / 25% Test": (0.5, 0.25, 0.25),
-            "25% Train / 25% Val / 50% Test": (0.25, 0.25, 0.5),
-        },
-        value="50% Train / 25% Val / 25% Test",
-        label="Dataset Split Ratio",
+    ui_train_split = mo.ui.slider(
+        start=0.1, stop=0.9, step=0.05, value=0.50, label="Train Split Fraction"
+    )
+    ui_val_split = mo.ui.slider(
+        start=0.1, stop=0.9, step=0.05, value=0.50, label="Val Split Fraction"
+    )
+    ui_test_size = mo.ui.slider(
+        start=128, stop=4096, step=128, value=1024, label="Fixed Test Dataset Size"
     )
 
     controls = mo.vstack(
@@ -1207,7 +1250,8 @@ def _(mo):
             ui_d,
             ui_samples,
             ui_noise,
-            ui_split,
+            mo.hstack([ui_train_split, ui_val_split]),
+            ui_test_size,
             mo.hstack([ui_min_epochs, ui_max_epochs, ui_patience]),
             ui_hidden,
             ui_layers,
@@ -1234,7 +1278,9 @@ def _(mo):
         ui_patience,
         ui_samples,
         ui_seeds,
-        ui_split,
+        ui_test_size,
+        ui_train_split,
+        ui_val_split,
         ui_wd,
     )
 
@@ -1248,10 +1294,11 @@ def _(
     ui_noise,
     ui_rule,
     ui_samples,
+    ui_test_size,
 ):
     _raw = generate_gcn_dataset(
         rule=ui_rule.value,
-        num_samples=ui_samples.value,
+        num_samples=ui_samples.value + ui_test_size.value,
         save_path="data/_tmp_notebook_raw.pt",
         noise_std=ui_noise.value,
         d=ui_d.value,
@@ -1351,6 +1398,7 @@ def _(mo):
 
 @app.cell
 def _(
+    TopologyRule,
     base_pyg_data,
     math,
     mo,
@@ -1363,6 +1411,7 @@ def _(
     ui_node_color,
     ui_node_size,
     ui_num_instances,
+    ui_rule,
     ui_show_labels,
     ui_spring_k,
 ):
@@ -1507,6 +1556,9 @@ def _(
             _pos = nx.spring_layout(_G_layout, seed=42, k=_k_val)
 
         # DYNAMIC HUB COLOR IDENTIFICATION LOOP
+
+        _is_v12 = ui_rule.value == TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY
+
         _node_colors = []
         for _i in _nodes:
             _val = _features[_i]
@@ -1523,7 +1575,7 @@ def _(
                 if _all_high or _all_low:
                     _is_hub = True
 
-            if _is_hub:
+            if _is_v12 and _is_hub:
                 # highlight with a prominent color contrasting your dropdown selections
                 _node_colors.append(
                     "gold" if ui_node_color.value != "gold" else "darkorange"
@@ -1672,7 +1724,10 @@ def _(
         patience,
         lr,
         wd,
-        split_ratio=(0.5, 0.25, 0.25),
+        train_split=0.50,
+        val_split=0.50,
+        test_size=1024,
+        num_samples=1024,
         seed=42,
         model_type="gcn",
         alt_conv="GINConv",
@@ -1681,15 +1736,29 @@ def _(
         batch_size=32,
     ):
         dataset_len = len(dataset)
-        train_pct, val_pct, _ = split_ratio
+        total_expected = num_samples + test_size
+        if dataset_len < total_expected:
+            raise ValueError(
+                f"Dataset length {dataset_len} is less than num_samples + test_size = {total_expected}."
+            )
 
-        train_size = int(dataset_len * train_pct)
-        val_size = int(dataset_len * val_pct)
-        test_size = dataset_len - train_size - val_size
+        # Slice dataset sequentially
+        train_val_data = dataset[:num_samples]
+        test_data = dataset[num_samples:total_expected]
+
+        total_split = train_split + val_split
+        train_ratio = train_split / total_split
+
+        train_size = max(1, int(num_samples * train_ratio))
+        val_size = num_samples - train_size
+
+        if val_size < 1:
+            train_size = max(1, train_size - 1)
+            val_size = 1
 
         generator = torch.Generator().manual_seed(seed)
-        train_data, val_data, test_data = torch.utils.data.random_split(
-            dataset, [train_size, val_size, test_size], generator=generator
+        train_data, val_data = torch.utils.data.random_split(
+            train_val_data, [train_size, val_size], generator=generator
         )
 
         torch.manual_seed(seed)
@@ -1965,7 +2034,10 @@ def _(
     ui_max_epochs,
     ui_min_epochs,
     ui_patience,
-    ui_split,
+    ui_samples,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
     gcn_history, gcn_params, gcn_test = train_and_evaluate(
@@ -1977,7 +2049,10 @@ def _(
         patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
-        split_ratio=ui_split.value,
+        train_split=ui_train_split.value,
+        val_split=ui_val_split.value,
+        test_size=ui_test_size.value,
+        num_samples=ui_samples.value,
         model_type="gcn",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
@@ -1994,7 +2069,10 @@ def _(
         patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
-        split_ratio=ui_split.value,
+        train_split=ui_train_split.value,
+        val_split=ui_val_split.value,
+        test_size=ui_test_size.value,
+        num_samples=ui_samples.value,
         model_type="alt",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
@@ -2011,7 +2089,10 @@ def _(
         patience=ui_patience.value,
         lr=ui_lr.value,
         wd=ui_wd.value,
-        split_ratio=ui_split.value,
+        train_split=ui_train_split.value,
+        val_split=ui_val_split.value,
+        test_size=ui_test_size.value,
+        num_samples=ui_samples.value,
         model_type="mlp",
         alt_conv=ui_alt_conv.value,
         d=ui_d.value,
@@ -2129,10 +2210,12 @@ def _(
     ui_patience,
     ui_rule,
     ui_seeds,
-    ui_split,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
-    size_sweep_vals = [256, 512, 1024, 2048, 4096]
+    size_sweep_vals = [32, 64, 128, 256, 512]
     size_acc_gcn_mean, size_acc_gcn_std = [], []
     size_acc_alt_mean, size_acc_alt_std = [], []
     size_acc_mlp_mean, size_acc_mlp_std = [], []
@@ -2150,7 +2233,7 @@ def _(
                 _curr_seed = 42 + _seed_idx
                 generate_gcn_dataset(
                     rule=ui_rule.value,
-                    num_samples=_s,
+                    num_samples=_s + ui_test_size.value,
                     save_path="data/_tmp_s.pt",
                     noise_std=ui_noise.value,
                     d=ui_d.value,
@@ -2168,7 +2251,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=_s,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2190,7 +2276,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=_s,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2212,7 +2301,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=_s,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2330,7 +2422,10 @@ def _(
     ui_max_epochs,
     ui_min_epochs,
     ui_patience,
-    ui_split,
+    ui_samples,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
     sweep_widths = [8, 16, 32, 64]
@@ -2357,7 +2452,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2379,7 +2477,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2401,7 +2502,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2498,7 +2602,9 @@ def _(
     ui_rule,
     ui_samples,
     ui_seeds,
-    ui_split,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
     noise_sweep_vals = [0.0, 0.2, 0.5, 1.0, 2.0]
@@ -2519,7 +2625,7 @@ def _(
                 _curr_seed = 42 + _seed_idx
                 generate_gcn_dataset(
                     rule=ui_rule.value,
-                    num_samples=ui_samples.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
                     save_path="data/_tmp_n.pt",
                     noise_std=_n_val,
                     d=ui_d.value,
@@ -2537,7 +2643,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2560,7 +2669,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2583,7 +2695,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
@@ -2708,7 +2823,9 @@ def _(
     ui_patience,
     ui_rule,
     ui_samples,
-    ui_split,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
 ):
     sweep_lrs = [0.01, 0.005, 0.001, 0.0005]
     sweep_wds = [0.01, 0.001, 0.0001, 0.00001]
@@ -2735,7 +2852,7 @@ def _(
     ) as _main_bar:
         generate_gcn_dataset(
             rule=ui_rule.value,
-            num_samples=ui_samples.value,
+            num_samples=ui_samples.value + ui_test_size.value,
             save_path="data/_tmp_opt.pt",
             noise_std=ui_noise.value,
             d=ui_d.value,
@@ -2755,7 +2872,10 @@ def _(
                     patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="gcn",
                     seed=42,
                     dropout=ui_dropout.value,
@@ -2776,7 +2896,10 @@ def _(
                     patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     seed=42,
@@ -2798,7 +2921,10 @@ def _(
                     patience=ui_patience.value,
                     lr=_lr,
                     wd=_wd,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="mlp",
                     d=ui_d.value,
                     seed=42,
@@ -2915,8 +3041,10 @@ def _(
     ui_patience,
     ui_samples,
     ui_seeds,
-    ui_split,
     ui_sweep_rules,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
     rule_acc_gcn_mean, rule_acc_gcn_std = {}, {}
@@ -2939,7 +3067,7 @@ def _(
                     _curr_seed = 42 + _seed_idx
                     generate_gcn_dataset(
                         rule=_rule,
-                        num_samples=ui_samples.value,
+                        num_samples=ui_samples.value + ui_test_size.value,
                         save_path="data/_tmp_v_raw.pt",
                         noise_std=ui_noise.value,
                         d=ui_d.value,
@@ -2962,7 +3090,10 @@ def _(
                         patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
-                        split_ratio=ui_split.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
                         model_type="gcn",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
@@ -2985,7 +3116,10 @@ def _(
                         patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
-                        split_ratio=ui_split.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
                         model_type="alt",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
@@ -3008,7 +3142,10 @@ def _(
                         patience=ui_patience.value,
                         lr=ui_lr.value,
                         wd=ui_wd.value,
-                        split_ratio=ui_split.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
                         model_type="mlp",
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
@@ -3168,7 +3305,9 @@ def _(
     ui_rule,
     ui_samples,
     ui_seeds,
-    ui_split,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
     ui_wd,
 ):
     dim_sweep_vals = [64, 144, 256]
@@ -3190,7 +3329,7 @@ def _(
 
                 generate_gcn_dataset(
                     rule=ui_rule.value,
-                    num_samples=ui_samples.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
                     save_path="data/_tmp_d.pt",
                     noise_std=ui_noise.value,
                     d=_d_val,
@@ -3209,7 +3348,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="gcn",
                     alt_conv=ui_alt_conv.value,
                     d=_d_val,
@@ -3232,7 +3374,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="alt",
                     alt_conv=ui_alt_conv.value,
                     d=_d_val,
@@ -3255,7 +3400,10 @@ def _(
                     patience=ui_patience.value,
                     lr=ui_lr.value,
                     wd=ui_wd.value,
-                    split_ratio=ui_split.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
                     model_type="mlp",
                     alt_conv=ui_alt_conv.value,
                     d=_d_val,
@@ -3514,7 +3662,249 @@ def _(
 
 
 @app.cell
-def _():
+def _(
+    F,
+    GCN,
+    PyGDataLoader,
+    base_pyg_data,
+    copy,
+    mo,
+    torch,
+    ui_batch_size,
+    ui_dropout,
+    ui_hidden,
+    ui_layers,
+    ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_patience,
+    ui_samples,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
+    ui_wd,
+):
+    num_samples = ui_samples.value
+    test_size = ui_test_size.value
+    train_split = ui_train_split.value
+    val_split = ui_val_split.value
+
+    dataset_len = len(base_pyg_data)
+    total_expected = num_samples + test_size
+    if dataset_len < total_expected:
+        total_expected = dataset_len
+        num_samples = max(1, dataset_len - test_size)
+
+    train_val_data = base_pyg_data[:num_samples]
+    test_data = base_pyg_data[num_samples:total_expected]
+
+    total_split = train_split + val_split
+    train_ratio = train_split / total_split
+
+    train_size = max(1, int(num_samples * train_ratio))
+    val_size = num_samples - train_size
+
+    if val_size < 1:
+        train_size = max(1, train_size - 1)
+        val_size = 1
+
+    generator = torch.Generator().manual_seed(42)
+    train_data, val_data = torch.utils.data.random_split(
+        train_val_data, [train_size, val_size], generator=generator
+    )
+
+    batch_size = ui_batch_size.value
+    train_loader = PyGDataLoader(train_data, batch_size=batch_size, shuffle=True)
+    val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
+    test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
+
+    torch.manual_seed(42)
+    hidden_dims = [ui_hidden.value] * ui_layers.value
+    model = GCN(
+        node_dim=1,
+        hidden_dims=hidden_dims,
+        learning_rate=ui_lr.value,
+        weight_decay=ui_wd.value,
+        dropout=ui_dropout.value,
+    )
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=ui_lr.value, weight_decay=ui_wd.value
+    )
+
+    best_val_loss = float("inf")
+    best_model_state = None
+    patience_counter = 0
+
+    max_epochs = ui_max_epochs.value
+    min_epochs = ui_min_epochs.value
+    patience = ui_patience.value
+
+    with mo.status.progress_bar(
+        total=max_epochs,
+        title="Training GCN Misclassification Analyzer",
+        subtitle="Initializing...",
+    ) as bar:
+        for epoch in range(max_epochs):
+            model.train()
+            epoch_loss = 0
+
+            for batch in train_loader:
+                optimizer.zero_grad()
+                edge_weight = getattr(batch, "edge_weight", None)
+                logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+                y_true = batch.y.float().view(-1, 1)
+
+                loss = F.binary_cross_entropy_with_logits(logits, y_true)
+                loss.backward()
+                optimizer.step()
+                epoch_loss += loss.item()
+
+            model.eval()
+            val_loss = 0
+            all_preds, all_labels = [], []
+            with torch.no_grad():
+                for batch in val_loader:
+                    edge_weight = getattr(batch, "edge_weight", None)
+                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+                    y_true = batch.y.float().view(-1, 1)
+
+                    batch_val_loss = F.binary_cross_entropy_with_logits(logits, y_true)
+                    val_loss += batch_val_loss.item()
+
+                    preds = (torch.sigmoid(logits) > 0.5).float()
+                    all_preds.append(preds)
+                    all_labels.append(y_true)
+
+            avg_val_loss = val_loss / len(val_loader)
+            _all_preds_cat = torch.cat(all_preds).cpu().numpy()
+            _all_labels_cat = torch.cat(all_labels).cpu().numpy()
+            _acc = (_all_preds_cat == _all_labels_cat).mean()
+
+            bar.update(
+                increment=1,
+                subtitle=f"Epoch {epoch + 1}/{max_epochs} | Val Loss: {avg_val_loss:.4f} | Val Acc: {_acc:.4f}",
+            )
+
+            min_delta = 1e-4
+
+            if avg_val_loss < (best_val_loss - min_delta):
+                best_val_loss = avg_val_loss
+                best_model_state = copy.deepcopy(model.state_dict())
+                patience_counter = 0
+            else:
+                patience_counter += 1
+
+            if (epoch + 1) >= min_epochs and patience_counter >= patience:
+                bar.update(
+                    subtitle=f"Early stopping triggered! Best Val Loss: {best_val_loss:.4f}"
+                )
+                break
+
+    if best_model_state is not None:
+        model.load_state_dict(best_model_state)
+
+    model.eval()
+    failures = []
+    with torch.no_grad():
+        for batch in test_loader:
+            edge_weight = getattr(batch, "edge_weight", None)
+            logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
+            preds = (torch.sigmoid(logits) > 0.5).float().view(-1)
+            y = batch.y.float().view(-1)
+
+            incorrect_mask = preds != y
+            graphs = batch.to_data_list()
+
+            for i, is_incorrect in enumerate(incorrect_mask):
+                if is_incorrect:
+                    failures.append(
+                        {
+                            "graph": graphs[i].cpu(),
+                            "true_label": int(y[i].item()),
+                            "pred_label": int(preds[i].item()),
+                        }
+                    )
+
+    failure_slider = mo.ui.slider(
+        start=0,
+        stop=max(0, len(failures) - 1),
+        step=1,
+        value=0,
+        label="Inspect Misclassified Graph:",
+    )
+
+    mo.vstack(
+        [
+            mo.md(
+                f"**Found {len(failures)} misclassified graphs out of {len(test_data)} test samples.**"
+                if failures
+                else "**No failures! All GCN predictions were correct.**"
+            ),
+            failure_slider,
+        ]
+    )
+    return failure_slider, failures
+
+
+@app.cell
+def _(failure_slider, failures, mo, nx, plt):
+    def plot_failure(index, misclassified_list):
+        from torch_geometric.utils import to_networkx
+
+        if not misclassified_list:
+            return mo.md("Nothing to plot.")
+
+        item = misclassified_list[index]
+        data = item["graph"]
+        G = to_networkx(data, to_undirected=True)
+        features = data.x.squeeze().numpy()
+
+        colors = []
+        for i in range(data.num_nodes):
+            val = features[i]
+            if val > 8.0:
+                colors.append("red")
+            elif val < 2.0:
+                colors.append("blue")
+            else:
+                colors.append("lightgray")
+
+        fig, ax = plt.subplots(figsize=(6, 5))
+        pos = nx.spring_layout(G, seed=42)
+        nx.draw(
+            G,
+            pos,
+            ax=ax,
+            node_color=colors,
+            with_labels=True,
+            node_size=400,
+            font_color="white",
+            font_weight="bold",
+        )
+        ax.set_title(
+            f"Failure Case #{index} | True Class: {item['true_label']} | Pred: {item['pred_label']}\nRed: High (~10), Blue: Low (~0)"
+        )
+
+        degrees = dict(G.degree())
+        extreme_nodes = [n for n, c in enumerate(colors) if c in ["red", "blue"]]
+
+        diag_lines = [
+            f"### Toplogical Diagnostics (Graph {index})",
+            "Notice the degree of the extreme nodes!",
+        ]
+        for n in extreme_nodes:
+            val = features[n]
+            node_type = "High" if val > 8.0 else "Low "
+            diag_lines.append(
+                f"* **Node {n:02d}** ({node_type}) | Feature: `{val:.2f}` | **Degree:** `{degrees[n]}`"
+            )
+
+        return mo.hstack(
+            [fig, mo.md("\n".join(diag_lines))], align="center", gap="2rem"
+        )
+
+    plot_failure(failure_slider.value, failures)
     return
 
 

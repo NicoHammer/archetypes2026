@@ -75,8 +75,15 @@ def main() -> None:
         else [args.model]
     )
 
+    archetypes = (
+        [a for a in ARCHETYPE_CHOICES if a != "all"]
+        if args.archetype == "all"
+        else [args.archetype]
+    )
+
     for model_name in models:
-        count_model_parameters(model_name, args.archetype)
+        for archetype in archetypes:
+            count_model_parameters(model_name, archetype)
 
     print("\nNote: Parameter counts are calculated dynamically using PyTorch.")
 

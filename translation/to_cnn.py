@@ -3,30 +3,95 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+import networkx as nx
 import numpy as np
 import torch
-from pyts.image import GramianAngularField, MarkovTransitionField, RecurrencePlot
 
-from config import config
 from data_generation.label import Label
 
 type RawSample = dict[str, Any] | Sequence[Any]
 type CNNSample = tuple[torch.Tensor, int]
 type SequentialMode = Literal["wang", "hatami", "snake"]
+type GraphMode = Literal["kamada", "adjacency", "spectral"]
 
 
-def _coerce_to_image_and_label(item: RawSample, seqMode: SequentialMode) -> CNNSample:
-    """Extract and validate the input and label from a raw sample."""
-    x: Any
-    y: Any
-    label: Any = None
+def graph_grid_layout(
+    adj_matrix: torch.Tensor,
+    features: torch.Tensor,
+    grid_size: int = 16,
+    return_debug: bool = False,
+    graphMode: GraphMode = "spectral",
+):
+    """
+    Simplified version of Lyu, 2019
+    Using Kamada-Kawai layout directly, normalizing for collissions
+    or spectral, just built-in networkx
+    """
 
+    N = 8
+    half = (grid_size - 1) / 2.0
+    margin = 0.5  # some border to prevent off-grid items
+
+    G = nx.from_numpy_array(adj_matrix.numpy())
+
+    # Continuous layout, already scaled and centered to fill the grid.
+    pos = None
+
+    if graphMode == "spectral":
+        pos = nx.spectral_layout(G, scale=half - margin, center=[half, half])
+    elif graphMode == "kamada":
+        pos = nx.kamada_kawai_layout(G, scale=half - margin, center=[half, half])
+    else:
+        raise ValueError(f"Unknown graph mode: {graphMode}")
+
+    pos_cont = torch.from_numpy(np.array([pos[i] for i in range(N)], dtype=np.float32))
+
+    # Round to grid cells and clamp within grid
+    pos_int = torch.round(pos_cont).clamp(0, grid_size - 1)
+
+    img = torch.zeros((grid_size, grid_size), dtype=torch.float32)
+
+    # If duplicates, normalize by the number of duplicates to avoid large values skewing the color values
+    dups = torch.zeros((grid_size, grid_size), dtype=torch.float32)
+
+    # Place all features on the graph
+    for n in range(N):
+        cx, cy = int(pos_int[n, 0].item()), int(pos_int[n, 1].item())
+        img[cy, cx] += (
+            features[n].item() + 10.0
+        )  # add margin to avoid zero values, which will be equal to the bg
+        dups[cy, cx] += 1.0
+
+    img = img / dups.clamp(min=1.0)
+
+    if return_debug:
+        return img, {
+            "pos_continiuous": pos_cont,
+            "pos_int": pos_int,
+            "graph": G,
+            "features": features,
+        }
+    return img
+
+
+def sequential_to_image(x_tensor: torch.Tensor) -> torch.Tensor:
+    seq_len = 32
+    return x_tensor.view(seq_len, 2).t().unsqueeze(1)  # (2, 1, seq_len)
+
+
+def transformer_to_image(x_tensor: torch.Tensor, n_tokens: int = 16) -> torch.Tensor:
+    """
+    Converts 16 token of each 4 features to one row per token, each column being a feature
+    """
+    features_per_token = 4
+
+    return x_tensor.view(1, n_tokens, features_per_token)
+
+
+def _coerce_to_image_and_label(item: RawSample, graphMode: GraphMode) -> CNNSample:
+    """Extract (x, y) from a raw sample and convert x into an image for the CNN (channels, height, width)."""
     if isinstance(item, dict):
-        print(item)
-        x = item.get("x")
-        y = item.get("y")
-
-        label = item.get("label")
+        x, y, label = item.get("x"), item.get("y"), item.get("label")
     elif isinstance(item, (list, tuple)):
         if len(item) < 2:
             raise ValueError(
@@ -39,72 +104,36 @@ def _coerce_to_image_and_label(item: RawSample, seqMode: SequentialMode) -> CNNS
     if x is None or y is None:
         raise ValueError("Sample is missing 'x' or 'y' data.")
 
-    x_tensor = torch.as_tensor(x, dtype=torch.float32).flatten()
+    x_tensor = torch.as_tensor(x, dtype=torch.float32)
 
-    if x_tensor.numel() != config.data.input_dim:
-        raise ValueError(
-            f"Expected {config.data.input_dim} features per sample, got {x_tensor.numel()}."
-        )
+    if label == Label.RELATIONAL and graphMode in ("kamada", "spectral"):
+        image = x_tensor.view(8, 8)
+        features = torch.diag(image)
+        adj_matrix = image - torch.diag(features)
+        img = graph_grid_layout(adj_matrix, features, graphMode=graphMode)
+        return img.unsqueeze(0), int(y)
 
-    # if label == Label.SEQUENTIAL:
-    # Instead of:
-    # 1 -> 2 -> 3 -> 4
-    # 5 -> 6 -> 7 -> 8
-    # We do a snake-wise conversion
-    # 1 -> 2 -> 3 -> 4
-    # 8 <- 7 <- 6 <- 5
-    # So local order is preserved, but the sequence is reversed
-    # Together with a kernel of 1x4 we can capture the sequence order
-    # Reshape to 8x8
-    # if seqMode == "snake":
-    #     grid = x_tensor.view(8, 8)
+    if label == Label.RELATIONAL and graphMode == "adjacency":
+        return x_tensor.view(1, 8, 8), int(y)
 
-    #     # Flip every odd row to create the snake pattern
-    #     grid[1::2] = grid[1::2].flip(dims=[1])
+    if label == Label.SPATIAL:
+        return x_tensor.view(1, 8, 8), int(y)
 
-    #     # Add extra dim for CNN input (channels), which is just one :)
-    #     x_image = grid.unsqueeze(0)
-    #     return x_image, int(y)
-    # else:
-    #     # Just reshape to 1x8x8 for the CNN input, no smart stuff
-    #     x_image = x_tensor.view(1, 8, 8)
+    if label == Label.SEQUENTIAL:
+        return sequential_to_image(x_tensor), int(y)
 
-    #     return x_image, int(y)
+    if label == Label.TRANSFORMER:
+        return transformer_to_image(x_tensor), int(y)
 
-    # More advanced conversions, first try naive version
-    # TODO implement this
-    # res = None
-
-    # if seqMode == "hatami":
-    #     # Hatami 2017
-    #     rp = RecurrencePlot(threshold="point", percentage=20)
-    #     X_rp = rp.fit_transform(x_tensor.reshape(1, -1))
-    #     res = torch.from_numpy(X_rp).unsqueeze(1)
-    # else:
-    #     # Wang 2015
-    #     gaf = GramianAngularField()
-    #     X_gaf = gaf.fit_transform(x_tensor.reshape(1, -1))
-    #     X_gaf_torch = torch.from_numpy(X_gaf).float()
-
-    #     mtf = MarkovTransitionField()
-    #     X_mtf = mtf.fit_transform(x_tensor.reshape(1, -1))
-    #     X_mtf_torch = torch.from_numpy(X_mtf).float()
-
-    #     # Combine into 2 channels (MTF & GAF)
-    #     res = torch.cat([X_gaf_torch, X_mtf_torch], dim=0)
-
-    # return res, int(y)
-    elif label in (Label.DEFAULT, Label.SPATIAL, Label.RELATIONAL):
-        # Reshape 1D vector to an 8x8 image with 1 channel (1, 8, 8)
-        x_image = x_tensor.view(1, 8, 8)
-
-        return x_image, int(y)
+    return x_tensor.view(1, 8, 8), int(y)
 
 
 def translate_cnn_dataset(
-    source_path: str | Path, target_path: str | Path, seqMode: SequentialMode = "wang"
+    source_path: str | Path,
+    target_path: str | Path,
+    graphMode: GraphMode = "spectral",
 ) -> list[CNNSample]:
-    """Translate a dataset into the CNN expected format: (1x8x8 image, binary label)."""
+    """Translate a dataset into the CNN expected format tuple of (1 x 8 x 8 image, binary label)."""
     source = Path(source_path)
     target = Path(target_path)
 
@@ -113,9 +142,8 @@ def translate_cnn_dataset(
         raise TypeError(f"Loaded data must be a sequence, got {type(loaded_data)}")
 
     translated: list[CNNSample] = []
-
     for item in loaded_data:
-        x, y = _coerce_to_image_and_label(item, seqMode)
+        x, y = _coerce_to_image_and_label(item, graphMode)
         translated.append((x, 1 if y > 0 else 0))
 
     target.parent.mkdir(parents=True, exist_ok=True)

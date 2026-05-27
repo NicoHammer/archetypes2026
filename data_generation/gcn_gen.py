@@ -188,9 +188,10 @@ def generate_gcn_dataset(
     n: int | None = None,
     noise_std: float = 0.15,
     seed: int = 42,
+    size: int = config.data.num_samples,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a procedural GCN dataset."""
-    dataset = GCNDataset(n=n, noise_std=noise_std, seed=seed)
+    dataset = GCNDataset(n=n, noise_std=noise_std, seed=seed, size=size)
     samples = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)

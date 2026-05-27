@@ -19,7 +19,7 @@ from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gcn_gen import generate_gcn_dataset
 from data_generation.mlp_example_gen import generate_mlp_example_dataset
 from data_generation.transformer_gen import generate_transformer_dataset
-from models.cnn import CNN
+from models.cnn import CNN, SimpleCNN
 from models.gcn import GCN
 from models.mlp import MLP
 from models.rnn import RNN
@@ -273,23 +273,45 @@ def _build_model(
     elif model_name == "cnn":
         hyperparams = config.cnn.sweep[target_params]
 
-        model = CNN(
-            in_channels=1,
-            dropout=config.cnn.dropout,
-            learning_rate=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-            task_type=task_type,
-            hidden_dims=hyperparams.hidden_dims,
-        )
+        channels = 1
+        kernel_size = config.cnn.kernel_size
+
+        if archetype == "sequential":
+            channels = config.cnn.channels_seq
+            # Height = 1, so need to adjust kernel. Otherwise it doesn't work
+            kernel_size = config.cnn.kernel_size_seq
+
+        if archetype == "spatial":
+            # Simpler CNN optimised for a 8x8 spatial grid task
+            model = SimpleCNN(
+                in_channels=channels,
+                dropout=config.cnn.dropout,
+                learning_rate=config.training.learning_rate,
+                weight_decay=config.training.weight_decay,
+                task_type=task_type,
+                hidden_dims=hyperparams.hidden_dims,
+            )
+        else:
+            # complex CNN optimised for bigger grids (e.g. 16x16 for the graph problem)
+            # Or other more complex datasets
+            model = CNN(
+                in_channels=channels,
+                dropout=config.cnn.dropout,
+                learning_rate=config.training.learning_rate,
+                weight_decay=config.training.weight_decay,
+                task_type=task_type,
+                hidden_dims=hyperparams.hidden_dims,
+                kernel_size=kernel_size,
+            )
 
     elif model_name == "gcn":
         hyperparams = config.gcn.sweep[target_params]
-        
+
         if archetype == "transformer":
             node_dim = config.data.input_dim // config.transformer.n_tokens
         else:
             node_dim = 1
-        
+
         model = GCN(
             node_dim=node_dim,
             hidden_dims=hyperparams.hidden_dims,
@@ -317,14 +339,23 @@ def _build_model(
     if model_name in ("mlp", "transformer", "rnn"):
         model.example_input_array = torch.randn(1, config.data.input_dim)
     elif model_name == "cnn":
-        grid_size = int(config.data.input_dim ** 0.5)
-        model.example_input_array = torch.randn(1, 1, grid_size, grid_size)
+        if archetype == "sequential":
+            seq_len = 32
+            model.example_input_array = torch.randn(1, 2, 1, seq_len)
+        else:
+            grid_size = 8
+            model.example_input_array = torch.randn(1, 1, grid_size, grid_size)
     elif model_name == "gcn":
         dummy_x = torch.randn(2, node_dim)
         dummy_edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
         dummy_edge_weight = torch.randn(2)
         dummy_batch = torch.zeros(2, dtype=torch.long)
-        model.example_input_array = (dummy_x, dummy_edge_index, dummy_edge_weight, dummy_batch)
+        model.example_input_array = (
+            dummy_x,
+            dummy_edge_index,
+            dummy_edge_weight,
+            dummy_batch,
+        )
 
     return model
 

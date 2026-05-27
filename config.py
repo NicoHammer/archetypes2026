@@ -130,6 +130,7 @@ class CNNConfig:
     dropout: float = 0.1
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
+            10: CNNHyperparams(hidden_dims=(1,)),
             # 26 params
             25: CNNHyperparams(hidden_dims=(1, 1)),
             # 47 params
@@ -164,7 +165,7 @@ class ProjectConfig:
 
     @property
     def parameter_targets(self) -> list[int]:
-        return [25, 50, 100, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 50_000, 100_000]
+        return [10, 25, 50, 100, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 50_000, 100_000]
 
 
 config = ProjectConfig()

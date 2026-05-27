@@ -78,11 +78,12 @@ def _(RNN, config, mo, torch):
         dropout=_r.dropout,
         learning_rate=config.training.learning_rate,
         weight_decay=config.training.weight_decay,
+        archetype="sequential",
     )
     _params = sum(p.numel() for p in _model.parameters() if p.requires_grad)
     _budget = 20_000
 
-    _x = torch.randn(8, config.data.input_dim)
+    _x = torch.randn(8, _model.seq_len, _model.input_size)
     with torch.no_grad():
         _out = _model(_x)
 

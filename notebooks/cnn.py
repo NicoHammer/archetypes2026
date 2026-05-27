@@ -43,6 +43,7 @@ def _():
     from translation.to_mlp_example import translate_mlp_example_dataset
     from translation.to_rnn import translate_rnn_dataset
     from translation.to_transformer import translate_transformer_dataset
+    from translation.to_gcn import translate_gcn_dataset
 
     return (
         CNNPattern,
@@ -62,6 +63,7 @@ def _():
         plt,
         torch,
         translate_cnn_dataset,
+        translate_gcn_dataset,
         translate_mlp_example_dataset,
         translate_rnn_dataset,
         translate_transformer_dataset,
@@ -368,10 +370,10 @@ def _(Path, pickle):
 @app.cell
 def _(eval_build_model, plt):
     # Parameter size sweeping is not supported, using fixed ones for now
-    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 5_000, "rnn": 20_000}
+    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 5_000, "rnn": 20_000, "gcn": 5_000}
 
     # TODO add gcn when it has some meaningful translation layer
-    MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn"]
+    MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn", "gcn"]
 
     # Some nice colors :)
     cmap = plt.colormaps["Set2"]
@@ -385,7 +387,7 @@ def _(eval_build_model, plt):
 
     # hijack eval build model to prevent code dup
     def build_model(model_type: str):
-        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type])
+        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "spatial")
 
     return MODEL_COLORS, MODEL_TYPES, build_model
 
@@ -454,6 +456,7 @@ def _(
     config,
     generate_cnn_dataset,
     translate_cnn_dataset,
+    translate_gcn_dataset,
     translate_mlp_example_dataset,
     translate_rnn_dataset,
     translate_transformer_dataset,
@@ -463,6 +466,7 @@ def _(
         "mlp": translate_mlp_example_dataset,
         "rnn": translate_rnn_dataset,
         "transformer": translate_transformer_dataset,
+        "gcn": translate_gcn_dataset,
     }
 
     def prepare_datasets(
@@ -926,7 +930,7 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
         labels = [r["label"] for r in rows]
         x = np.arange(len(labels))
         width = 0.8 / len(MODEL_TYPES)
-        fig, ax = plt.subplots(figsize=(max(8, len(labels) * 1.4), 5))
+        fig, ax = plt.subplots(figsize=(max(4.5, len(labels) * 1.4), 5))
 
         for i, m in enumerate(MODEL_TYPES):
             offset = (i - len(MODEL_TYPES) / 2 + 0.5) * width

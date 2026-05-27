@@ -1281,7 +1281,7 @@ def _(mo):
     )
 
     ui_seeds = mo.ui.slider(
-        start=1, stop=5, step=1, value=1, label="Number of Seeds (Averaging)"
+        start=1, stop=10, step=1, value=3, label="Number of Seeds (Averaging)"
     )
 
     ui_d = mo.ui.dropdown(
@@ -1295,10 +1295,10 @@ def _(mo):
     )
 
     ui_train_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.75, label="Train Split Fraction"
+        start=0.1, stop=0.9, step=0.05, value=0.5, label="Train Split Fraction"
     )
     ui_val_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.25, label="Val Split Fraction"
+        start=0.1, stop=0.9, step=0.05, value=0.5, label="Val Split Fraction"
     )
     ui_test_size = mo.ui.slider(
         start=128, stop=4096, step=128, value=1024, label="Fixed Test Dataset Size"

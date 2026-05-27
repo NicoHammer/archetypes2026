@@ -89,6 +89,12 @@ def main() -> None:
         [args.model] if args.model != "all" else ["all"], args.archetype
     )
 
+    archetypes = (
+        [a for a in ARCHETYPE_CHOICES if a != "all"]
+        if args.archetype == "all"
+        else [args.archetype]
+    )
+
     for model_name in models:
         for archetype in archetypes:
             if (model_name, archetype) in SUPPORTED_MODEL_ARCHETYPE:

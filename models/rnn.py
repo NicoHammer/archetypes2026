@@ -11,6 +11,7 @@ class RNN(ArchetypeModel):
         num_layers: int,
         learning_rate: float,
         weight_decay: float,
+        archetype: str,
         dropout: float = 0.1,
         task_type: str = "classification",
     ) -> None:
@@ -19,8 +20,17 @@ class RNN(ArchetypeModel):
         )
         self.save_hyperparameters()
 
-        # We expect 2 features per timestep: [value, mask/stop_event]
-        self.input_size = 2
+        if archetype == "sequential":
+            self.input_size = 2
+        elif archetype in ("spatial", "relational"):
+            self.input_size = int(input_dim**0.5)
+        elif archetype == "transformer":
+            self.input_size = 3
+        elif archetype == "mlp_example":
+            self.input_size = 1
+        else:
+            raise ValueError(f"Unsupported archetype for RNN: {archetype}")
+
         self.seq_len = input_dim // self.input_size
 
         self.lstm = nn.LSTM(
@@ -34,9 +44,5 @@ class RNN(ArchetypeModel):
         self.classifier = nn.Linear(hidden_dim, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.ndim == 1:
-            x = x.unsqueeze(0)
-        B = x.size(0)
-        x = x.view(B, self.seq_len, self.input_size).float()  # (B, 64) -> (B, 32, 2)
         out, _ = self.lstm(x)
         return self.classifier(out[:, -1, :])

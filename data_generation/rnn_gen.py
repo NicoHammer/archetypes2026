@@ -24,7 +24,7 @@ class RNNDataset(Dataset):
         seed: int = 42,
         task: RNNTask = RNNTask.COMPLEX_FEATURES,
     ) -> None:
-        self.size = size if size is not None else config.data.num_samples
+        self.size = size if size is not None else (config.data.num_samples + config.data.test_size)
         self.n = n if n is not None else config.data.input_dim
         self.seq_len = self.n // 2
         self.seed = seed

@@ -20,9 +20,9 @@ def _coerce_to_graph(item: Any) -> Data:
     y_tensor = torch.tensor([y_raw], dtype=torch.float32)
 
     if datatype == Label.DEFAULT:
-        # nodes: every element in the 64-d vector becomes an isolated node with 1 feature
-        # shape becomes [64, 1]
-        x_nodes = x_1d.unsqueeze(1)
+        # nodes: a single isolated node containing all features
+        # shape becomes [1, N]
+        x_nodes = x_1d.unsqueeze(0)
 
         # edges: explicitly empty graph
         edge_index = torch.empty((2, 0), dtype=torch.long)

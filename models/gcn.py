@@ -1,8 +1,9 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch_geometric.nn import GCNConv, global_add_pool
+from torch_geometric.nn import GCNConv, GATConv, SAGEConv, GraphConv, global_add_pool
 
+from torch_geometric.utils import add_self_loops
 from models.base import ArchetypeModel
 
 
@@ -16,12 +17,14 @@ class GCN(ArchetypeModel):
         learning_rate: float,
         weight_decay: float,
         dropout: float = 0.1,
+        conv_method: str = "GCNConv",
         task_type: str = "classification",
     ) -> None:
         super().__init__(
             learning_rate=learning_rate, weight_decay=weight_decay, task_type=task_type
         )
         self.save_hyperparameters()
+        self.conv_method = conv_method
 
         # dynamic layer construction based on hidden_dims tuple from config
         self.layers = nn.ModuleList()
@@ -30,14 +33,26 @@ class GCN(ArchetypeModel):
         if len(hidden_dims) == 0:
             raise ValueError("hidden_dims must contain at least one dimension.")
 
+        conv_dict = {
+            "GCNConv": GCNConv,
+            "GATConv": GATConv,
+            "SAGEConv": SAGEConv,
+            "GraphConv": GraphConv,
+        }
+        if self.conv_method not in conv_dict:
+            raise ValueError(f"Unsupported conv_method: {self.conv_method}")
+            
+        ConvLayer = conv_dict[self.conv_method]
+
         # input layer
-        self.layers.append(GCNConv(node_dim, hidden_dims[0], normalize=False))
+        kwargs = {"normalize": False} if self.conv_method == "GCNConv" else {}
+        self.layers.append(ConvLayer(node_dim, hidden_dims[0], **kwargs))
         self.norms.append(nn.LayerNorm(hidden_dims[0]))
 
         # hidden layers
         for i in range(1, len(hidden_dims)):
             self.layers.append(
-                GCNConv(hidden_dims[i - 1], hidden_dims[i], normalize=False)
+                ConvLayer(hidden_dims[i - 1], hidden_dims[i], **kwargs)
             )
             self.norms.append(nn.LayerNorm(hidden_dims[i]))
 
@@ -52,9 +67,20 @@ class GCN(ArchetypeModel):
         batch: torch.Tensor,
     ) -> torch.Tensor:
 
+        # GCNConv drops self-loops when normalize=False, so we must add them manually
+        if self.conv_method == "GCNConv":
+            edge_index, edge_weight = add_self_loops(
+                edge_index, edge_weight, fill_value=1.0, num_nodes=x.size(0)
+            )
+
         # message passing with continuous edge weights
         for layer, norm in zip(self.layers, self.norms):
-            x = layer(x, edge_index, edge_weight=edge_weight)
+            if self.conv_method in ["GCNConv", "GraphConv"]:
+                x = layer(x, edge_index, edge_weight=edge_weight)
+            elif self.conv_method == "GATConv":
+                x = layer(x, edge_index, edge_attr=edge_weight)
+            else:
+                x = layer(x, edge_index)
             x = norm(x)
             x = F.relu(x)
             x = self.dropout(x)

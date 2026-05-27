@@ -4,7 +4,13 @@ import warnings
 import lightning.pytorch as pl
 
 from config import config
-from evaluation.archetype_eval import MODEL_CHOICES, ARCHETYPE_CHOICES, _build_model
+from evaluation.archetype_eval import (
+    ARCHETYPE_CHOICES,
+    MODEL_CHOICES,
+    SUPPORTED_MODEL_ARCHETYPE,
+    _build_model,
+    _expand_choices,
+)
 
 warnings.filterwarnings("ignore")
 
@@ -13,7 +19,9 @@ def _count_parameters(model: pl.LightningModule) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
-def count_model_parameters(model_name: str, archetype: str) -> None:
+def count_model_parameters(
+    model_name: str, archetype: str, target_params_filter: int | None = None
+) -> None:
     print(f"\n--- {model_name.upper()} ({archetype}) ---")
     model_config = getattr(config, model_name, None)
 
@@ -26,6 +34,8 @@ def count_model_parameters(model_name: str, archetype: str) -> None:
         return
 
     for target_params, hyperparams in model_config.sweep.items():
+        if target_params_filter is not None and target_params != target_params_filter:
+            continue
         try:
             task_type = "classification"
 
@@ -63,20 +73,32 @@ def parse_args() -> argparse.Namespace:
         default="all",
         help="Choose a single archetype or 'all'.",
     )
+    parser.add_argument(
+        "--target-params",
+        type=int,
+        default=None,
+        help="Specify a single target parameter count. Defaults to running all sweeps.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
 
-    models = (
-        [m for m in MODEL_CHOICES if m != "all"]
-        if args.model == "all"
-        else [args.model]
+    models, archetypes = _expand_choices(
+        [args.model] if args.model != "all" else ["all"], args.archetype
+    )
+
+    archetypes = (
+        [a for a in ARCHETYPE_CHOICES if a != "all"]
+        if args.archetype == "all"
+        else [args.archetype]
     )
 
     for model_name in models:
-        count_model_parameters(model_name, args.archetype)
+        for archetype in archetypes:
+            if (model_name, archetype) in SUPPORTED_MODEL_ARCHETYPE:
+                count_model_parameters(model_name, archetype, args.target_params)
 
     print("\nNote: Parameter counts are calculated dynamically using PyTorch.")
 

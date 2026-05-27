@@ -62,18 +62,17 @@ class Label(Enum):
 ```
 
 ### Configuration (`config.py`)
-This project operates on a centralized configuration structure:
-* **DataConfig:** Controls `input_dim`, `num_samples`, `batch_size`, and split fractions (`train_split`, `val_split`, `test_split`).
+* **DataConfig:** Controls `input_dim`, `batch_size`, the total training/validation capacity (`num_samples`), internal split fractions (`train_split`, `val_split`), and the fixed evaluation dimension (`test_size`).
 * **TrainingConfig:** Controls training boundaries (`min_epochs`, `max_epochs`, `early_stopping_patience`), learning rate, and weight decay.
-* **Model Configs:** Each model (e.g., `MLPConfig`) contains a parameter `sweep` dictionary. This dictionary maps an approximate *target parameter count* (e.g., 10,000) to the specific hyperparameter sizes (e.g., `hidden_dims`, `grid_size`, `d_model`) required to hit that structural capacity.
+* **Model Configs:** Each model (e.g., `MLPConfig`) contains a parameter `sweep` dictionary. This dictionary maps an approximate *target parameter count* (e.g., 10,000) to the specific hyperparameter sizes (e.g., `hidden_dims`, `grid_size`, `d_model`, `conv_method`) required to hit that structural capacity.
 
 ### Parameter Counting (`count_params.py`)
-Because models construct their architectures dynamically based on their hyperparameter sweeps, calculating the exact number of trainable parameters requires instantiating the PyTorch model.
+Because models construct their architectures dynamically based on their hyperparameter sweeps and the selected archetype, calculating the exact number of trainable parameters requires instantiating the PyTorch model.
 A standalone script is provided in the root directory:
 ```bash
-uv run python count_params.py --model all
+uv run python count_params.py --model all --archetype all
 ```
-This script loops over the `sweep` dictionaries defined in `config.py`, instantiates the corresponding Lightning module using the evaluator's build logic, and computes the exact parameter count using PyTorch.
+This script loops over the `sweep` dictionaries defined in `config.py` and across all supported archetypes, instantiates the corresponding Lightning module using the evaluator's build logic, and computes the exact parameter count using PyTorch. This is particularly useful because parameter counts can vary depending on the chosen archetype (for example, `GCN` adjusts its input dimensionality when evaluating the `transformer` archetype).
 
 ### Evaluation (`archetype_eval.py`)
 The evaluation module is used to assess the performance of each model on each archetype over different capacities.
@@ -146,7 +145,8 @@ uv run marimo export html notebooks/mlp_example.py -o notebooks/mlp_example.html
 ## Parameters
 The following core parameters/hyperparameters are standardized across all archetypes and the evaluation. Check `config.py` for exact default values.
 * `input_dim`: The input vector dimensionality.
-* `num_samples`: The default size of generated datasets.
+* `num_samples`: The joint size of the generated train and validation datasets.
+* `test_size`: A strictly fixed, independent test set size that remains constant across all evaluations to guarantee fair direct comparisons regardless of how `num_samples` is scaled.
 * `batch_size`: The batch size utilized by Lightning data loaders.
 * `min_epochs` / `max_epochs`: The lower and upper bounds for the training loop.
 * `early_stopping_patience`: The number of epochs without improvement before training truncates.
@@ -225,7 +225,17 @@ Trainer behavior:
 * Checkpoints and logs are written under the `logs/` directory.
 
 ### Parameter Diagnostics
-Count parameters for all models based on their sweep configuration:
+Count parameters for all models based on their sweep configuration for a specific archetype:
 ```bash
 uv run python count_params.py --model all --archetype relational
+```
+
+Or calculate parameter counts across all supported archetypes dynamically:
+```bash
+uv run python count_params.py --model all --archetype all
+```
+
+You can also filter the output to only show configurations targeting a specific parameter count:
+```bash
+uv run python count_params.py --model all --archetype all --target-params 10000
 ```

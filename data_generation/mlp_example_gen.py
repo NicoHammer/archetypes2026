@@ -17,7 +17,7 @@ class MLPExampleDataset(Dataset):
         noise_std: float = 0.15,
         seed: int = 42,
     ) -> None:
-        self.size = size if size is not None else config.data.num_samples
+        self.size = size if size is not None else (config.data.num_samples + config.data.test_size)
         self.n = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
         self.seed = seed
@@ -39,12 +39,13 @@ class MLPExampleDataset(Dataset):
 
 def generate_mlp_example_dataset(
     save_path: str | Path,
+    num_samples: int | None = None,
     n: int | None = None,
     noise_std: float = 0.15,
     seed: int = 42,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a procedural MLP example dataset."""
-    dataset = MLPExampleDataset(n=n, noise_std=noise_std, seed=seed)
+    dataset = MLPExampleDataset(size=num_samples, n=n, noise_std=noise_std, seed=seed)
     samples = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)

@@ -50,21 +50,17 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("mlp", "mlp_example"),
     ("mlp", "sequential"),
     ("mlp", "relational"),
-    
     ("cnn", "spatial"),
     ("cnn", "sequential"),
     ("cnn", "mlp_example"),
     ("cnn", "relational"),
-
     ("gcn", "mlp_example"),
     ("gcn", "sequential"),
     ("gcn", "spatial"),
     ("gcn", "relational"),
     ("gcn", "transformer"),
-
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
-    
     ("rnn", "sequential"),
     ("rnn", "spatial"),
     ("rnn", "relational"),
@@ -117,43 +113,43 @@ class ArchetypeDataModule(pl.LightningDataModule):
             return
 
         samples = torch.load(self.translated_dataset_path, weights_only=False)
+        dataset_len = len(samples)
+
+        total_expected = config.data.num_samples + config.data.test_size
+        if dataset_len < total_expected:
+            raise ValueError(
+                f"Dataset at {self.translated_dataset_path} has length {dataset_len}, "
+                f"but config requires at least num_samples + test_size = {total_expected}."
+            )
+
+        test_samples = samples[: config.data.test_size]
+        train_val_samples = samples[config.data.test_size : total_expected]
 
         if self.model_name == "gcn":
-            dataset = (
-                samples  # PyG translated datasets are already lists of Data objects
-            )
+            train_val_dataset = train_val_samples
+            self.test_ds = test_samples
         else:
-            dataset = TupleDataset(samples)
-
-        dataset_len = len(dataset)
-        if dataset_len < 3:
-            raise ValueError("Need at least 3 samples to split into train/val/test.")
+            train_val_dataset = TupleDataset(train_val_samples)
+            self.test_ds = TupleDataset(test_samples)
 
         generator = torch.Generator().manual_seed(self.seed)
 
-        train_size = max(1, int(dataset_len * config.data.train_split))
-        val_size = max(1, int(dataset_len * config.data.val_split))
-        remaining = dataset_len - train_size - val_size
+        total_split = config.data.train_split + config.data.val_split
+        if total_split <= 0:
+            raise ValueError(
+                "Sum of train_split and val_split must be greater than zero."
+            )
+        train_ratio = config.data.train_split / total_split
 
-        if remaining <= 0:
-            deficit = 1 - remaining
-            trim_train = min(deficit, max(0, train_size - 1))
-            train_size -= trim_train
-            deficit -= trim_train
-            if deficit > 0:
-                trim_val = min(deficit, max(0, val_size - 1))
-                val_size -= trim_val
-                deficit -= trim_val
-            if deficit > 0:
-                raise ValueError(
-                    "Dataset split configuration leaves no room for test set. "
-                    "Increase dataset size or adjust train/val split."
-                )
-            remaining = dataset_len - train_size - val_size
+        train_size = max(1, int(config.data.num_samples * train_ratio))
+        val_size = config.data.num_samples - train_size
 
-        test_size = remaining
-        self.train_ds, self.val_ds, self.test_ds = random_split(
-            dataset, [train_size, val_size, test_size], generator=generator
+        if val_size < 1:
+            train_size = max(1, train_size - 1)
+            val_size = 1
+
+        self.train_ds, self.val_ds = random_split(
+            train_val_dataset, [train_size, val_size], generator=generator
         )
 
     def train_dataloader(self) -> DataLoader:
@@ -287,12 +283,16 @@ def _build_model(
 
     elif model_name == "gcn":
         hyperparams = config.gcn.sweep[target_params]
-        
+
         if archetype == "transformer":
             node_dim = config.data.input_dim // config.transformer.n_tokens
+        elif archetype == "sequential":
+            node_dim = 2
+        elif archetype == "mlp_example":
+            node_dim = config.data.input_dim
         else:
             node_dim = 1
-        
+
         model = GCN(
             node_dim=node_dim,
             hidden_dims=hyperparams.hidden_dims,
@@ -323,14 +323,19 @@ def _build_model(
     elif model_name == "rnn":
         model.example_input_array = torch.randn(1, model.seq_len, model.input_size)
     elif model_name == "cnn":
-        grid_size = int(config.data.input_dim ** 0.5)
+        grid_size = int(config.data.input_dim**0.5)
         model.example_input_array = torch.randn(1, 1, grid_size, grid_size)
     elif model_name == "gcn":
         dummy_x = torch.randn(2, node_dim)
         dummy_edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
         dummy_edge_weight = torch.randn(2)
         dummy_batch = torch.zeros(2, dtype=torch.long)
-        model.example_input_array = (dummy_x, dummy_edge_index, dummy_edge_weight, dummy_batch)
+        model.example_input_array = (
+            dummy_x,
+            dummy_edge_index,
+            dummy_edge_weight,
+            dummy_batch,
+        )
 
     return model
 
@@ -344,30 +349,52 @@ def _ensure_translated_dataset(
     data_dir = Path("data")
     data_dir.mkdir(parents=True, exist_ok=True)
 
+    total_samples = config.data.num_samples + config.data.test_size
+
     # 1. Generation (driven by archetype)
     if archetype == "mlp_example":
-        raw_path = data_dir / f"mlp_example_raw_seed{seed}.pt"
+        raw_path = data_dir / f"mlp_example_raw_samples{total_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
-            generate_mlp_example_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+            generate_mlp_example_dataset(
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
+            )
     elif archetype == "relational":
-        raw_path = data_dir / f"relational_raw_seed{seed}.pt"
+        raw_path = data_dir / f"relational_raw_samples{total_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
-            generate_gcn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+            generate_gcn_dataset(
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
+            )
     elif archetype == "spatial":
-        raw_path = data_dir / f"spatial_raw_seed{seed}.pt"
+        raw_path = data_dir / f"spatial_raw_samples{total_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
-            generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+            generate_cnn_dataset(
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
+            )
     elif archetype == "transformer":
-        raw_path = data_dir / f"transformer_raw_seed{seed}.pt"
+        raw_path = data_dir / f"transformer_raw_samples{total_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
-            generate_transformer_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+            generate_transformer_dataset(
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
+            )
     elif archetype == "sequential":
-        raw_path = data_dir / f"rnn_raw_seed{seed}.pt"
+        raw_path = data_dir / f"rnn_raw_samples{total_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             from data_generation.rnn_gen import generate_rnn_dataset
 
             generate_rnn_dataset(
-                num_samples=config.data.num_samples,
+                num_samples=total_samples,
                 save_path=raw_path,
                 n=config.data.input_dim,
                 seed=seed,
@@ -378,7 +405,9 @@ def _ensure_translated_dataset(
         )
 
     # 2. Translation (driven by model and archetype)
-    translated_path = data_dir / f"{archetype}_to_{model_name}_seed{seed}.pt"
+    translated_path = (
+        data_dir / f"{archetype}_to_{model_name}_samples{total_samples}_seed{seed}.pt"
+    )
 
     if force_regenerate or not translated_path.exists():
         if model_name == "mlp":
@@ -482,6 +511,7 @@ def evaluate_pair(
         metrics_df = None
 
     from lightning.pytorch.utilities.model_summary import ModelSummary
+
     summary = ModelSummary(model)
     flops = summary.total_flops
     trainable_params = summary.trainable_parameters
@@ -502,7 +532,9 @@ def evaluate_pair(
     )
 
 
-def _expand_choices(model_args: list[str], archetype_arg: str) -> tuple[list[str], list[str]]:
+def _expand_choices(
+    model_args: list[str], archetype_arg: str
+) -> tuple[list[str], list[str]]:
     if "all" in model_args:
         models = [m for m in MODEL_CHOICES if m != "all"]
     else:
@@ -518,31 +550,34 @@ def _expand_choices(model_args: list[str], archetype_arg: str) -> tuple[list[str
 
 def _aggregate_results(results: list[EvalResult]) -> list[dict]:
     from collections import defaultdict
+
     import numpy as np
 
     grouped = defaultdict(list)
     for r in results:
         grouped[(r.model, r.archetype, r.target_params)].append(r)
-    
+
     aggregated = []
     for (model, archetype, target_params), runs in grouped.items():
         non_skipped = [r for r in runs if r.status == "ok"]
-        
+
         if not non_skipped:
             first = runs[0]
-            aggregated.append({
-                "model": model,
-                "archetype": archetype,
-                "target_params": target_params,
-                "status": first.status,
-                "note": first.note,
-                "num_seeds": len(runs),
-            })
+            aggregated.append(
+                {
+                    "model": model,
+                    "archetype": archetype,
+                    "target_params": target_params,
+                    "status": first.status,
+                    "note": first.note,
+                    "num_seeds": len(runs),
+                }
+            )
             continue
-        
+
         losses = [r.test_loss for r in non_skipped if r.test_loss is not None]
         metrics = [r.test_metric for r in non_skipped if r.test_metric is not None]
-        
+
         loss_mean = np.mean(losses) if losses else None
         loss_std = np.std(losses, ddof=1) if len(losses) > 1 else 0.0
         if loss_std is None or np.isnan(loss_std):
@@ -560,24 +595,26 @@ def _aggregate_results(results: list[EvalResult]) -> list[dict]:
         flops = non_skipped[0].flops
         trainable_params = non_skipped[0].trainable_params
 
-        aggregated.append({
-            "model": model,
-            "archetype": archetype,
-            "target_params": target_params,
-            "trainable_params": trainable_params,
-            "status": "ok",
-            "num_seeds": len(non_skipped),
-            "test_loss_mean": loss_mean,
-            "test_loss_std": loss_std,
-            "test_loss_lower": loss_lower,
-            "test_loss_upper": loss_upper,
-            "test_metric_mean": metric_mean,
-            "test_metric_std": metric_std,
-            "test_metric_lower": metric_lower,
-            "test_metric_upper": metric_upper,
-            "flops": flops,#
-        })
-        
+        aggregated.append(
+            {
+                "model": model,
+                "archetype": archetype,
+                "target_params": target_params,
+                "trainable_params": trainable_params,
+                "status": "ok",
+                "num_seeds": len(non_skipped),
+                "test_loss_mean": loss_mean,
+                "test_loss_std": loss_std,
+                "test_loss_lower": loss_lower,
+                "test_loss_upper": loss_upper,
+                "test_metric_mean": metric_mean,
+                "test_metric_std": metric_std,
+                "test_metric_lower": metric_lower,
+                "test_metric_upper": metric_upper,
+                "flops": flops,
+            }
+        )
+
     return aggregated
 
 
@@ -608,15 +645,16 @@ def _format_value(val) -> str:
         fval = float(val)
     except (ValueError, TypeError):
         return str(val)
-    
+
     if fval == 0:
         if isinstance(val, int):
             return "0"
         return "0.000"
-    
+
     import math
+
     exponent = int(math.floor(math.log10(abs(fval))))
-    
+
     if abs(exponent) > 2:
         return f"{fval:.3e}"
     else:
@@ -629,20 +667,22 @@ def _save_results_to_csv(aggregated: list[dict], output_path: str) -> None:
     out_path = Path(output_path)
     if out_path.parent:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-    
+
     regular_data = []
     for r in aggregated:
         if r["status"] == "skipped":
             continue
-        regular_data.append({
-            "model": r["model"],
-            "archetype": r["archetype"],
-            "target_params": _format_value(r["target_params"]),
-            "trainable_params": _format_value(r["trainable_params"]),
-            "test_loss": _format_value(r["test_loss_mean"]),
-            "test_metric": _format_value(r["test_metric_mean"]),
-            "flops": _format_value(r["flops"]),
-        })
+        regular_data.append(
+            {
+                "model": r["model"],
+                "archetype": r["archetype"],
+                "target_params": _format_value(r["target_params"]),
+                "trainable_params": _format_value(r["trainable_params"]),
+                "test_loss": _format_value(r["test_loss_mean"]),
+                "test_metric": _format_value(r["test_metric_mean"]),
+                "flops": _format_value(r["flops"]),
+            }
+        )
     df_regular = pd.DataFrame(regular_data)
     csv_regular = df_regular.to_csv(index=False, lineterminator="\n").rstrip("\r\n")
     with open(out_path, "w", newline="", encoding="utf-8") as f:
@@ -654,22 +694,24 @@ def _save_results_to_csv(aggregated: list[dict], output_path: str) -> None:
     for r in aggregated:
         if r["status"] == "skipped":
             continue
-        detailed_data.append({
-            "model": r["model"],
-            "archetype": r["archetype"],
-            "target_params": _format_value(r["target_params"]),
-            "trainable_params": _format_value(r["trainable_params"]),
-            "num_seeds": _format_value(r["num_seeds"]),
-            "test_loss_mean": _format_value(r["test_loss_mean"]),
-            "test_loss_std": _format_value(r["test_loss_std"]),
-            "test_loss_lower": _format_value(r["test_loss_lower"]),
-            "test_loss_upper": _format_value(r["test_loss_upper"]),
-            "test_metric_mean": _format_value(r["test_metric_mean"]),
-            "test_metric_std": _format_value(r["test_metric_std"]),
-            "test_metric_lower": _format_value(r["test_metric_lower"]),
-            "test_metric_upper": _format_value(r["test_metric_upper"]),
-            "flops": _format_value(r["flops"]),
-        })
+        detailed_data.append(
+            {
+                "model": r["model"],
+                "archetype": r["archetype"],
+                "target_params": _format_value(r["target_params"]),
+                "trainable_params": _format_value(r["trainable_params"]),
+                "num_seeds": _format_value(r["num_seeds"]),
+                "test_loss_mean": _format_value(r["test_loss_mean"]),
+                "test_loss_std": _format_value(r["test_loss_std"]),
+                "test_loss_lower": _format_value(r["test_loss_lower"]),
+                "test_loss_upper": _format_value(r["test_loss_upper"]),
+                "test_metric_mean": _format_value(r["test_metric_mean"]),
+                "test_metric_std": _format_value(r["test_metric_std"]),
+                "test_metric_lower": _format_value(r["test_metric_lower"]),
+                "test_metric_upper": _format_value(r["test_metric_upper"]),
+                "flops": _format_value(r["flops"]),
+            }
+        )
     df_detailed = pd.DataFrame(detailed_data)
     csv_detailed = df_detailed.to_csv(index=False, lineterminator="\n").rstrip("\r\n")
     with open(detailed_path, "w", newline="", encoding="utf-8") as f:
@@ -734,6 +776,18 @@ def parse_args() -> argparse.Namespace:
         default="evaluation_results.csv",
         help="Path to save the evaluation results CSV file.",
     )
+    parser.add_argument(
+        "--num-samples",
+        type=int,
+        default=config.data.num_samples,
+        help="Joint size of train and val sets.",
+    )
+    parser.add_argument(
+        "--test-size",
+        type=int,
+        default=config.data.test_size,
+        help="Fixed test set size.",
+    )
 
     return parser.parse_args()
 
@@ -754,6 +808,8 @@ def _run_single(model_name, archetype, target_params, seed, args):
 
 def main() -> None:
     args = parse_args()
+    config.data.num_samples = args.num_samples
+    config.data.test_size = args.test_size
     pl.seed_everything(args.seed, workers=True)
 
     models, archetypes = _expand_choices(args.model, args.archetype)

@@ -17,11 +17,15 @@ class GCNDataset(Dataset):
         size: int | None = None,
         n: int | None = None,
         noise_std: float = 0.15,
+        edge_dropout_prob: float | None = None,
+        edge_rewire_prob: float | None = None,
         seed: int = 42,
     ) -> None:
-        self.size = size if size is not None else config.data.num_samples
+        self.size = size if size is not None else (config.data.num_samples + config.data.test_size)
         self.d = n if n is not None else config.data.input_dim
         self.noise_std = noise_std
+        self.edge_dropout_prob = edge_dropout_prob if edge_dropout_prob is not None else config.gcn.edge_dropout_prob
+        self.edge_rewire_prob = edge_rewire_prob if edge_rewire_prob is not None else config.gcn.edge_rewire_prob
         self.seed = seed
 
         # calculate graph size N based on vector dimension d
@@ -124,6 +128,33 @@ class GCNDataset(Dataset):
 
         nx.set_edge_attributes(G, 1.0, "weight")
 
+        # --- Topological Noise Injection ---
+        if self.edge_rewire_prob > 0.0 or self.edge_dropout_prob > 0.0:
+            topo_generator = torch.Generator().manual_seed(pair_seed + 999)
+            
+            # 1. Edge Rewiring
+            if self.edge_rewire_prob > 0.0:
+                edges = list(G.edges())
+                nodes = list(G.nodes())
+                for u, v in edges:
+                    if torch.rand(1, generator=topo_generator).item() < self.edge_rewire_prob:
+                        G.remove_edge(u, v)
+                        # Pick a random new edge
+                        while True:
+                            new_u = nodes[torch.randint(0, len(nodes), (1,), generator=topo_generator).item()]
+                            new_v = nodes[torch.randint(0, len(nodes), (1,), generator=topo_generator).item()]
+                            if new_u != new_v and not G.has_edge(new_u, new_v):
+                                G.add_edge(new_u, new_v, weight=1.0)
+                                break
+            
+            # 2. Edge Dropout
+            if self.edge_dropout_prob > 0.0:
+                edges = list(G.edges())
+                for u, v in edges:
+                    if torch.rand(1, generator=topo_generator).item() < self.edge_dropout_prob:
+                        G.remove_edge(u, v)
+        # -----------------------------------
+
         unselected = [n for n in G.nodes() if n not in [target] + n_signal + nn_signal]
 
         HIGH_VAL = 5.0
@@ -185,12 +216,22 @@ class GCNDataset(Dataset):
 
 def generate_gcn_dataset(
     save_path: str | Path,
+    num_samples: int | None = None,
     n: int | None = None,
     noise_std: float = 0.15,
+    edge_dropout_prob: float| None = None,
+    edge_rewire_prob: float | None = None,
     seed: int = 42,
 ) -> list[tuple[torch.Tensor, int, Label]]:
     """Generate and persist a procedural GCN dataset."""
-    dataset = GCNDataset(n=n, noise_std=noise_std, seed=seed)
+    dataset = GCNDataset(
+        size=num_samples, 
+        n=n, 
+        noise_std=noise_std, 
+        edge_dropout_prob=edge_dropout_prob if edge_dropout_prob is not None else config.gcn.edge_dropout_prob,
+        edge_rewire_prob=edge_rewire_prob if edge_rewire_prob is not None else config.gcn.edge_rewire_prob,
+        seed=seed
+    )
     samples = [dataset[i] for i in range(dataset.size)]
 
     output_path = Path(save_path)

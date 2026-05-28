@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 class DataConfig:
     input_dim: int = 64
     num_samples: int = 1024
+    num_test_samples: int = 2048
     batch_size: int = 32
     num_workers: int = 0
-    train_split: float = 0.50
-    val_split: float = 0.50
+    train_split: float = 0.80
+    val_split: float = 0.20
     test_size: int = 1024
 
 
@@ -74,13 +75,14 @@ class TransformerHyperparams:
 class TransformerConfig:
     """Tunable hyperparameters specifically for the Transformer."""
 
-    n_tokens: int = 8  # input_dim must be divisible by n_tokens
+    n_tokens: int = 16     # input_dim must be divisible by n_tokens; 16×4 = 64
     dropout: float = 0.1
+    use_mlp: bool = True
     sweep: dict[int, TransformerHyperparams] = field(
         default_factory=lambda: {
             20_000: TransformerHyperparams(
-                d_model=32, n_heads=4, n_layers=2, dim_feedforward=64
-            ),  # ~17.4K params
+                d_model=48, n_heads=4, n_layers=2, dim_feedforward=0
+            ),  # ~15.8K params
         }
     )
 

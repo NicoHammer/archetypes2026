@@ -4,8 +4,8 @@ __generated_with = "0.23.3"
 app = marimo.App()
 
 
-app._unparsable_cell(
-    r"""
+@app.cell
+def _():
     import marimo as mo
     import sys
     import torch
@@ -24,19 +24,17 @@ app._unparsable_cell(
     )
     from models.transformer import Transformer
 
+
+
     return (
         EvalResult,
         Transformer,
-        _ensure_translated_dataset,
         config,
         evaluate_pair,
         mo,
         save_run_results,
         torch,
     )
-    """,
-    name="_"
-)
 
 
 @app.cell

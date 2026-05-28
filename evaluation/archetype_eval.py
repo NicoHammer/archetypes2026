@@ -72,6 +72,9 @@ SUPPORTED_MODEL_ARCHETYPE = {
     ("gcn", "transformer"),
     ("transformer", "mlp_example"),
     ("transformer", "transformer"),
+    ("transformer", "sequential"),
+    ("transformer", "spatial"),
+    ("transformer", "relational"),
     ("rnn", "sequential"),
     ("rnn", "spatial"),
     ("rnn", "relational"),
@@ -476,9 +479,19 @@ def _build_model(
 
     elif model_name == "transformer":
         hyperparams = config.transformer.sweep[target_params]
+        # Determine token count based on archetype semantic structure
+        if archetype == "sequential":
+            n_tokens = 32
+        elif archetype == "spatial":
+            n_tokens = 8
+        elif archetype == "relational":
+            n_tokens = 8
+        else:
+            n_tokens = config.transformer.n_tokens
+
         model = Transformer(
             input_dim=config.data.input_dim,
-            n_tokens=config.transformer.n_tokens,
+            n_tokens=n_tokens,
             d_model=hyperparams.d_model,
             n_heads=hyperparams.n_heads,
             n_layers=hyperparams.n_layers,

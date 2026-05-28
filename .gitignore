@@ -225,4 +225,4 @@ checkpoints/
 
 # Training data log
 logs/
-results/
+results/.claude/

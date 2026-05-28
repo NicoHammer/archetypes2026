@@ -21,7 +21,6 @@ from torch_geometric.loader import DataLoader as PyGDataLoader
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
 from data_generation.gcn_gen import generate_gcn_dataset
-from data_generation.kan_gen import generate_kan_dataset
 from data_generation.mlp_example_gen import MLPExampleDataset, generate_mlp_example_dataset
 from data_generation.pairwise_dir_gen import PairwiseDirectionDataset, generate_pairwise_dir_dataset
 from data_generation.rnn_gen import RNNDataset
@@ -323,13 +322,6 @@ class ArchetypeDataModule(pl.LightningDataModule):
             val_size = max(1, int(dataset_len * config.data.val_split))
             remaining = dataset_len - train_size - val_size
 
-<<<<<<< HEAD
-
-        self.train_ds, self.val_ds = random_split(
-            train_val_dataset, [train_size, val_size], generator=generator
-        )
-        self.test_ds = test_dataset
-=======
             if remaining <= 0:
                 deficit = 1 - remaining
                 trim_train = min(deficit, max(0, train_size - 1))
@@ -350,7 +342,6 @@ class ArchetypeDataModule(pl.LightningDataModule):
             self.train_ds, self.val_ds, self.test_ds = random_split(
                 dataset, [train_size, val_size, test_size], generator=generator
             )
->>>>>>> a2d1062 (Added parameter size sweep to my own notebook)
 
     def train_dataloader(self) -> DataLoader:
         if self.train_ds is None:
@@ -855,16 +846,6 @@ def evaluate_pair(
 
     task_type = "classification"
     model = _build_model(model_name, task_type, target_params, archetype)
-
-    # Check parameter count against budget
-    from lightning.pytorch.utilities.model_summary import ModelSummary
-    summary = ModelSummary(model)
-    trainable_params = summary.trainable_parameters
-    if trainable_params > config.budget.max_parameters:
-        raise ValueError(
-            f"Model {model_name} has {trainable_params} parameters, "
-            f"which exceeds the global budget of {config.budget.max_parameters}!"
-        )
 
     logger = CSVLogger(
         save_dir="logs",

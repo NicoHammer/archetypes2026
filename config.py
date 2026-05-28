@@ -133,21 +133,26 @@ class CNNConfig:
     """Tunable hyperparameters specifically for the CNN."""
 
     dropout: float = 0.1
+    kernel_size: tuple[int, int] | int = 3
+    kernel_size_seq: tuple[int, int] | int = (1, 3)
+    channels_seq: int = 2
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
-            10: CNNHyperparams(hidden_dims=(1,)),
+            # 1_0: CNNHyperparams(hidden_dims=(1,)),
             # 26 params
-            25: CNNHyperparams(hidden_dims=(1, 1)),
+            # 25: CNNHyperparams(hidden_dims=(1, 1)),
             # 47 params
-            50: CNNHyperparams(hidden_dims=(2, 1)),
+            # 50: CNNHyperparams(hidden_dims=(2, 1)),
             # 129 params
-            100: CNNHyperparams(hidden_dims=(4, 2)),
+            # 100: CNNHyperparams(hidden_dims=(4, 2)),
             # 401 params
-            500: CNNHyperparams(hidden_dims=(8, 4)),
+            # 500: CNNHyperparams(hidden_dims=(8, 4)),
             # 705 params
-            1_000: CNNHyperparams(hidden_dims=(8, 8)),
+            # 1_000: CNNHyperparams(hidden_dims=(8, 8)),
             # ~6.0K
             5_000: CNNHyperparams(hidden_dims=(8, 16, 32)),
+            20_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
+            # 10_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
             # going above 6K not tested yet
             # Should be tested once models with fewer params can't figure out the problem archetypes
         }

@@ -38,6 +38,7 @@ def _():
 
     from config import config
     from data_generation.cnn_gen import CNNPattern, generate_cnn_dataset
+    from data_generation.gcn_gen import generate_gcn_dataset
     from evaluation.archetype_eval import _build_model as eval_build_model
     from translation.to_cnn import translate_cnn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
@@ -56,6 +57,7 @@ def _():
         delayed,
         eval_build_model,
         generate_cnn_dataset,
+        generate_gcn_dataset,
         mo,
         np,
         pd,
@@ -336,6 +338,7 @@ def _(Path, pickle):
     """Save/load named experiment files."""
     # Dislaimer: Generative AI was used to draft these file utility helpers
     # Prompt: "Running experiments with Pytorch. How can I easily save/load files. Generate some helpers to save, load, and list experiment data" with Gemini Flash
+    # Code below was the output
 
     def _experiment_path(name_or_path: str) -> Path:
         p = Path(name_or_path)
@@ -370,7 +373,7 @@ def _(Path, pickle):
 @app.cell
 def _(eval_build_model, plt):
     # Parameter size sweeping is not supported, using fixed ones for now
-    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 5_000, "rnn": 20_000, "gcn": 5_000}
+    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 20_000, "rnn": 20_000, "gcn": 5_000}
 
     # TODO add gcn when it has some meaningful translation layer
     MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn", "gcn"]
@@ -387,7 +390,7 @@ def _(eval_build_model, plt):
 
     # hijack eval build model to prevent code dup
     def build_model(model_type: str):
-        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "spatial")
+        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "relational")
 
     return MODEL_COLORS, MODEL_TYPES, build_model
 
@@ -425,7 +428,7 @@ def _(DataLoader, L, PyGDataLoader, build_model, pd):
 
         trainer = L.Trainer(
             max_epochs=epochs,
-            accelerator="auto",
+            accelerator="cpu",
             devices=1,
             enable_progress_bar=False,
             enable_model_summary=False,
@@ -561,9 +564,9 @@ def _(
         for run_idx in range(runs_count):
             train_seed = 42 + run_idx
 
-            # Need to make sure seeds are not duplicated, so range of ~1000
-            val_seed = 42 + run_idx + 999
-            test_seed = 42 + run_idx + 9999
+            # Need to make sure seeds are not duplicated, so large offsets
+            val_seed = 42 + run_idx + 9999
+            test_seed = 42 + run_idx + 99999
 
             for distraction in distraction_sweep:
                 dist_tag = "distraction" if distraction else "clean"
@@ -635,6 +638,7 @@ def _(
         # Disclaimer: generative AI was used to set up the parallel structure.
         # Prompt: sequential code + "How to parallelize this experimental loop
         # using joblib?" using Claude Sonnet 4.6.
+        # Code below (joblib stuff) was the output, with some manual fixes/modifications to improve readability/functionality
         jobs = [
             delayed(_run_single)(
                 pattern.name, size, lr, model, run_idx, distraction, line_length
@@ -1041,7 +1045,7 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
     def display_experiment(histories, results, run_config, name=None, selected_variants=None):
         """Build a standard results display block (bars, gap, table, config)."""
         if not histories:
-            return mo.md("_No experiment loaded — run one above or pick a saved file._")
+            return mo.md("_No experiment loaded, run one above or pick a saved file._")
 
         df = pd.DataFrame(results)
         cols = [c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in df.columns]
@@ -1302,7 +1306,7 @@ def _(generate_rnn_dataset):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(mo, plt, translate_cnn_dataset):
     def gafPlot():
         rnn_dataset_translated = translate_cnn_dataset(
@@ -1335,7 +1339,7 @@ def _(mo, plt, translate_cnn_dataset):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(mo, plt, translate_cnn_dataset):
     def wangPlot():
         rnn_dataset_translated = translate_cnn_dataset(
@@ -1374,6 +1378,326 @@ def _(mo, plt, translate_cnn_dataset):
         ]
 
     mo.vstack(wangPlot())
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## GPGL (Graph-Preserving Grid Layout) — Lyu et al. 2019
+
+    Drops a graph onto a 2D grid using a regularized Kamada-Kawai algorithm so a
+    CNN can be used as a backbone for relational data. The cells below show the
+    intermediate steps: original graph, continuous KK layout, rounded integer
+    grid positions, and the final feature image fed into the CNN.
+    """)
+    return
+
+
+@app.cell
+def _(generate_gcn_dataset, mo, plt, torch):
+    import networkx as _nx
+    from translation.to_cnn import graph_grid_layout
+
+    GRID_SIZE=16
+
+    _samples = generate_gcn_dataset(size=20, save_path="data/gpgl_debug_raw.pt", seed=42)
+
+    def unpack_graph(flat_vec):
+        n = 8 # number of nodes
+        m = flat_vec.view(n, n)
+        feats = torch.diag(m)
+        adj = m - torch.diag(feats)
+        return adj, feats
+
+    def _pick_one_per_class(samples):
+        c0 = next(s for s in samples if s[1] == 0)
+        c1 = next(s for s in samples if s[1] == 1)
+        return c0, c1
+
+    def gpglDebug():
+        sample_class0, sample_class1 = _pick_one_per_class(_samples)
+        samples_to_plot = [
+            ("Class 0", sample_class0),
+            ("Class 1", sample_class1),
+        ]
+        layout_modes = ["kamada", "spectral"]
+
+        fig, axes = plt.subplots(4, 4, figsize=(16, 16))
+
+        for class_index, (class_label, sample) in enumerate(samples_to_plot):
+            adjacency_matrix, node_features = unpack_graph(sample[0])
+
+            node_labels = {
+                node_index: f"{node_features[node_index].item():.2f}"
+                for node_index in range(8)
+            }
+
+            for mode_index, layout_mode in enumerate(layout_modes):
+                row = class_index * len(layout_modes) + mode_index
+
+                cnn_image, debug_info = graph_grid_layout(
+                    adjacency_matrix,
+                    node_features,
+                    return_debug=True,
+                    graphMode=layout_mode,
+                )
+                continuous_positions = debug_info["pos_continiuous"]
+                grid_positions = debug_info["pos_int"]
+                networkx_graph = debug_info["graph"]
+
+                nx_pos = {
+                    node_index: (continuous_positions[node_index, 0], continuous_positions[node_index, 1])
+                    for node_index in range(8)
+                }
+                _nx.draw(
+                    networkx_graph,
+                    pos=nx_pos,
+                    ax=axes[row, 0],
+                    node_color=node_features,
+                    labels=node_labels,
+                    font_color="white",
+                )
+                axes[row, 0].set_title(f"{class_label} — {layout_mode}")
+
+                axes[row, 1].scatter(continuous_positions[:, 0], continuous_positions[:, 1], c=node_features)
+            
+                for node_index, (x, y) in enumerate(continuous_positions):
+                    axes[row, 1].annotate(node_labels[node_index], (x, y))
+                
+                axes[row, 1].set_aspect("equal")
+                axes[row, 1].set_title(f"{class_label} ({layout_mode}): continuous")
+
+                axes[row, 2].scatter(
+                    grid_positions[:, 0], grid_positions[:, 1],
+                    c=node_features, marker="s",
+                )
+            
+                for node_index, (x, y) in enumerate(grid_positions):
+                    axes[row, 2].annotate(
+                        node_labels[node_index], (x, y),
+                        color="white", ha="center", va="center",
+                    )
+                
+                axes[row, 2].set_xlim(0, GRID_SIZE)
+                axes[row, 2].set_ylim(0, GRID_SIZE)
+                axes[row, 2].grid(True)
+                axes[row, 2].set_title(f"{class_label} ({layout_mode}): grid")
+
+                axes[row, 3].imshow(cnn_image, origin="lower", interpolation="nearest")
+                axes[row, 3].set_title(f"{class_label} ({layout_mode}): CNN input")
+
+        fig.suptitle("Graph Drawing pipeline: Kamada vs Spectral")
+        plt.tight_layout()
+        return fig
+
+    mo.center(gpglDebug())
+    return graph_grid_layout, unpack_graph
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Vertex loss check
+
+    Sanity check to see whether there are a lot of duplicates. If there are, more elaborate duplicate handling must be added. If not, current normalization is fine.
+    """)
+    return
+
+
+@app.cell
+def _(generate_gcn_dataset, graph_grid_layout, mo, unpack_graph):
+    _samples = generate_gcn_dataset(size=512, save_path="data/gpgl_debug_raw.pt", seed=13)
+
+    def vertexLossStats():
+        total_nodes = 0
+        lost_nodes = 0
+
+        for flat, _y, _label in _samples:
+            adj, feats = unpack_graph(flat)
+
+            _, dbg = graph_grid_layout(adj, feats, return_debug=True)
+
+            pos = dbg["pos_int"].numpy()
+            unique = set()
+            for p in pos:
+                coord = tuple(p)
+                unique.add(coord)
+
+            total_nodes += 8
+            lost_nodes += 8 - len(unique)
+
+
+        return mo.md(
+            f"Lost nodes: **{lost_nodes}** over **512** graphs"
+        )
+
+    vertexLossStats()
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Graph Translations
+
+    Benchmarks three ways to translate graphs to grids.
+
+    - **Adjacency**: reshape the flat 8×8 feature/adjacency matrix to an 1x8x8 image
+    - **Kamada**: place nodes on a 16×16 grid using Kamada-Kawai layout (Lyu 2019)
+    - **Spectral**: do some eigenvector magic, built-in by NetworkX
+    """)
+    return
+
+
+@app.cell
+def _(
+    Parallel,
+    delayed,
+    generate_gcn_dataset,
+    mo,
+    save_experiment,
+    torch,
+    train_and_evaluate,
+    translate_cnn_dataset,
+):
+    _GRAPH_MODES = ["kamada", "adjacency", "spectral"]
+
+    def _prep_gcn(size, seed, tag):
+        raw = f"data/gcn_{tag}_raw.pt"
+        generate_gcn_dataset(size=size, save_path=raw, seed=seed)
+        for mode in _GRAPH_MODES:
+            translate_cnn_dataset(raw, f"data/gcn_{tag}_{mode}.pt", graphMode=mode)
+
+    def run_graph_experiment(sweep_sizes, learning_rates, runs_count, epochs, n_jobs, save_name=None):
+        val_size = 512
+        for run_idx in range(runs_count):
+            _prep_gcn(val_size, 10000 + run_idx, f"val_{run_idx}")
+            _prep_gcn(val_size, 20000 + run_idx, f"test_{run_idx}")
+            for size in sweep_sizes:
+                _prep_gcn(size, run_idx, f"train_{size}_{run_idx}")
+
+        def _run(size, lr, mode, run_idx):
+            hist = train_and_evaluate(
+                torch.load(f"data/gcn_train_{size}_{run_idx}_{mode}.pt", weights_only=False),
+                torch.load(f"data/gcn_val_{run_idx}_{mode}.pt", weights_only=False),
+                torch.load(f"data/gcn_test_{run_idx}_{mode}.pt", weights_only=False),
+                "cnn", lr, epochs,
+                run_name=f"graph_{mode}_s{size}_lr{lr}_r{run_idx}",
+                seed=42 + run_idx,
+            )
+            return {"GraphMode": mode, "Size": size, "LR": lr, "Run": run_idx, **hist}
+
+        jobs = [
+            delayed(_run)(size, lr, mode, run_idx)
+            for size in sweep_sizes
+            for lr in learning_rates
+            for mode in _GRAPH_MODES
+            for run_idx in range(runs_count)
+        ]
+        gen = Parallel(n_jobs=n_jobs, prefer="processes", return_as="generator_unordered")(jobs)
+        all_histories = list(
+            mo.status.progress_bar(gen, total=len(jobs), title="Graph translation comparison")
+        )
+
+        cfg = {"sweep_sizes": sweep_sizes, "learning_rates": learning_rates, "runs_count": runs_count, "epochs": epochs}
+        if save_name:
+            save_experiment(save_name, all_histories, cfg)
+        return all_histories, cfg
+
+    return (run_graph_experiment,)
+
+
+@app.cell
+def _(mo):
+
+    graph_exp_name = "graph_translation"
+
+    # Just manual controls for now
+    graph_exp_params = dict(
+        sweep_sizes=[128, 256, 512, 1024, 2048],
+        learning_rates=[1e-3, 1e-2],
+        runs_count=5,
+        epochs=200,
+        n_jobs=6,
+    )
+    ui_graph_run = mo.ui.run_button(label=f"Run '{graph_exp_name}' experiment")
+    return graph_exp_name, graph_exp_params, ui_graph_run
+
+
+@app.cell
+def _(
+    graph_exp_name,
+    graph_exp_params,
+    load_experiment,
+    run_graph_experiment,
+    ui_graph_run,
+):
+    if ui_graph_run.value:
+        _hist, _cfg = run_graph_experiment(**graph_exp_params, save_name=graph_exp_name)
+    else:
+        _hist, _cfg = load_experiment(graph_exp_name)
+    graph_histories = _hist or []
+    graph_cfg = _cfg
+    return graph_cfg, graph_histories
+
+
+@app.cell
+def _(
+    MODEL_COLORS,
+    graph_cfg,
+    graph_exp_name,
+    graph_histories,
+    mo,
+    np,
+    pd,
+    plt,
+    ui_graph_run,
+):
+    def _plot_graph_results(histories):
+        if not histories:
+            return mo.md("_No results yet — click Run above._")
+        df = pd.DataFrame(histories)
+        modes = sorted(df["GraphMode"].unique())
+        sizes = sorted(df["Size"].unique())
+
+        # Best LR per mode+size, then aggregate test accuracy across runs
+        rows = []
+        for mode in modes:
+            for size in sizes:
+                sub = df[(df["GraphMode"] == mode) & (df["Size"] == size)]
+                best_lr = sub.groupby("LR")["test_acc"].mean().idxmax()
+                accs = sub[sub["LR"] == best_lr]["test_acc"]
+                rows.append({"Mode": mode, "Size": size, "Mean": accs.mean(), "Std": accs.std()})
+        rdf = pd.DataFrame(rows)
+
+        colors = [MODEL_COLORS["cnn"], MODEL_COLORS["mlp"], MODEL_COLORS["rnn"]]
+        x = np.arange(len(sizes))
+        width = 0.25
+        fig, ax = plt.subplots(figsize=(8, 4))
+        for i, mode in enumerate(modes):
+            mdf = rdf[rdf["Mode"] == mode].sort_values("Size")
+            ax.bar(
+                x + (i - 1) * width, mdf["Mean"], width,
+                yerr=mdf["Std"], capsize=4, label=mode, color=colors[i],
+            )
+        ax.set_xticks(x)
+        ax.set_xticklabels(sizes)
+        ax.set_xlabel("Dataset Size")
+        ax.set_ylabel("Mean Test Accuracy")
+        ax.set_ylim(0, 1.15)
+        ax.legend(title="Graph mode")
+        ax.set_title("Kamada vs Spectral vs Adjacency CNN performance")
+        ax.grid(axis="y", color="lightgray", linewidth=0.5)
+        ax.spines[["top", "right"]].set_visible(False)
+        plt.tight_layout()
+        return fig
+
+    mo.vstack([
+        mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
+        ui_graph_run,
+        _plot_graph_results(graph_histories),
+    ])
     return
 
 

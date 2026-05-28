@@ -1,9 +1,11 @@
+import torch
 from torch import nn
 
 from models.base import ArchetypeModel
 
 
-class CNN(ArchetypeModel):
+# old, more simple CNN optimised for spatial binary classification
+class SimpleCNN(ArchetypeModel):
     def __init__(
         self,
         learning_rate: float,
@@ -12,7 +14,6 @@ class CNN(ArchetypeModel):
         dropout: float = 0.25,
         in_channels: int = 1,
         num_classes: int = 1,
-        # TODO add regression stuff
         task_type: str = "classification",
     ):
         super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
@@ -40,6 +41,82 @@ class CNN(ArchetypeModel):
         )
 
     def forward(self, x):
+        x = self.features(x)
+        x = self.global_pool(x)
+        x = self.classifier(x)
+        return x
+
+
+# complex CNN, optimised for 16x16 hub-detection
+# More aggresive pooling with filters out the spatial archetype 3 length lines
+class CNN(ArchetypeModel):
+    def __init__(
+        self,
+        learning_rate: float,
+        weight_decay: float,
+        hidden_dims: tuple[int, ...] = (16, 32, 64),
+        dropout: float = 0.25,
+        in_channels: int = 1,
+        num_classes: int = 1,
+        task_type: str = "classification",
+        kernel_size: int | tuple[int, int] = 3,
+    ):
+        super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
+        self.save_hyperparameters()
+
+        in_ch = in_channels
+        self.features = nn.Sequential()
+
+        for i, out_ch in enumerate(hidden_dims):
+            # Don't pool for last layer, since that usees adaptative pool
+            pool = i < len(hidden_dims) - 1
+
+            self.features.append(
+                self._make_conv_block(
+                    in_ch, out_ch, kernel_size, pool=pool, dropout=dropout
+                )
+            )
+
+            in_ch = out_ch
+
+        # Calculates a single average value per channel
+        # Simplyfing the data for the classification head
+        # Reduces parameter usage/complexity
+        self.global_pool = nn.AdaptiveAvgPool2d(1)
+
+        # // is divide and round
+        hidden_cls = max(hidden_dims[-1] // 2, num_classes)
+
+        # Two fully connected layers for classification
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(hidden_dims[-1], hidden_cls),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_cls, num_classes),
+        )
+
+    def _make_conv_block(
+        self,
+        in_ch: int,
+        out_ch: int,
+        kernel_size: int | tuple[int, int],
+        pool: bool = False,
+        dropout: float = 0.25,
+    ):
+        layers = [
+            nn.Conv2d(in_ch, out_ch, kernel_size=kernel_size, stride=1, padding=1),
+            nn.BatchNorm2d(out_ch),
+            nn.ReLU(),
+            nn.Dropout2d(p=dropout),
+        ]
+
+        if pool:
+            layers.append(nn.MaxPool2d(kernel_size=2))
+
+        return nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.features(x)
         x = self.global_pool(x)
         x = self.classifier(x)

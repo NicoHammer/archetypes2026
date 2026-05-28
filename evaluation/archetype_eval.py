@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
+import json
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -219,7 +222,8 @@ class EvalResult:
     note: str | None = None
     model_obj: pl.LightningModule | None = None
     metrics_df: pd.DataFrame | None = None
-    flops: int | None = None
+    inference_flops: int | None = None
+    training_flops: int | None = None
 
 
 def _get_trainer_callbacks() -> list[pl.Callback]:
@@ -442,6 +446,7 @@ def evaluate_pair(
     batch_size: int,
     seed: int,
     force_regenerate: bool,
+    force_retrain: bool = False,
     accelerator: str = "auto",
     multi_threaded: bool = False,
 ) -> EvalResult:
@@ -479,6 +484,36 @@ def evaluate_pair(
         model_name=model_name,
     )
 
+    hyperparams_dict = dataclasses.asdict(model_config.sweep[target_params])
+    cache_dict = {
+        "model_name": model_name,
+        "archetype": archetype,
+        "target_params": target_params,
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "seed": seed,
+        "hyperparams": hyperparams_dict,
+        "min_epochs": config.training.min_epochs,
+        "patience": config.training.early_stopping_patience,
+        "lr": config.training.learning_rate,
+        "wd": config.training.weight_decay,
+        "dropout": getattr(model_config, "dropout", 0.0),
+    }
+
+    cache_key = hashlib.sha256(
+        json.dumps(cache_dict, sort_keys=True).encode()
+    ).hexdigest()
+    cache_dir = Path("data/.results_cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"eval_{cache_key}.pt"
+
+    if not force_retrain and cache_path.exists():
+        try:
+            cached_result = torch.load(cache_path, weights_only=False)
+            return cached_result
+        except Exception:
+            pass
+
     task_type = "classification"
     model = _build_model(model_name, task_type, target_params, archetype)
 
@@ -513,10 +548,20 @@ def evaluate_pair(
     from lightning.pytorch.utilities.model_summary import ModelSummary
 
     summary = ModelSummary(model)
-    flops = summary.total_flops
+    inference_flops = summary.total_flops
     trainable_params = summary.trainable_parameters
 
-    return EvalResult(
+    epochs_trained = max(1, trainer.current_epoch)
+    num_train_samples = (
+        len(datamodule.train_ds) if datamodule.train_ds is not None else 0
+    )
+    training_flops = (
+        inference_flops * 3 * num_train_samples * epochs_trained
+        if inference_flops is not None
+        else None
+    )
+
+    result = EvalResult(
         model=model_name,
         archetype=archetype,
         target_params=target_params,
@@ -527,9 +572,13 @@ def evaluate_pair(
         else None,
         model_obj=model,
         metrics_df=metrics_df,
-        flops=flops,
+        inference_flops=inference_flops,
+        training_flops=training_flops,
         trainable_params=trainable_params,
     )
+
+    torch.save(result, cache_path)
+    return result
 
 
 def _expand_choices(
@@ -592,7 +641,8 @@ def _aggregate_results(results: list[EvalResult]) -> list[dict]:
         metric_lower = np.min(metrics) if metrics else None
         metric_upper = np.max(metrics) if metrics else None
 
-        flops = non_skipped[0].flops
+        inference_flops = non_skipped[0].inference_flops
+        training_flops = non_skipped[0].training_flops
         trainable_params = non_skipped[0].trainable_params
 
         aggregated.append(
@@ -611,7 +661,8 @@ def _aggregate_results(results: list[EvalResult]) -> list[dict]:
                 "test_metric_std": metric_std,
                 "test_metric_lower": metric_lower,
                 "test_metric_upper": metric_upper,
-                "flops": flops,
+                "inference_flops": inference_flops,
+                "training_flops": training_flops,
             }
         )
 
@@ -680,7 +731,8 @@ def _save_results_to_csv(aggregated: list[dict], output_path: str) -> None:
                 "trainable_params": _format_value(r["trainable_params"]),
                 "test_loss": _format_value(r["test_loss_mean"]),
                 "test_metric": _format_value(r["test_metric_mean"]),
-                "flops": _format_value(r["flops"]),
+                "inference_flops": _format_value(r["inference_flops"]),
+                "training_flops": _format_value(r["training_flops"]),
             }
         )
     df_regular = pd.DataFrame(regular_data)
@@ -709,7 +761,8 @@ def _save_results_to_csv(aggregated: list[dict], output_path: str) -> None:
                 "test_metric_std": _format_value(r["test_metric_std"]),
                 "test_metric_lower": _format_value(r["test_metric_lower"]),
                 "test_metric_upper": _format_value(r["test_metric_upper"]),
-                "flops": _format_value(r["flops"]),
+                "inference_flops": _format_value(r["inference_flops"]),
+                "training_flops": _format_value(r["training_flops"]),
             }
         )
     df_detailed = pd.DataFrame(detailed_data)
@@ -758,6 +811,11 @@ def parse_args() -> argparse.Namespace:
         help="Regenerate and re-translate archetype data even if files already exist.",
     )
     parser.add_argument(
+        "--force-retrain",
+        action="store_true",
+        help="Ignore cached evaluation results and force retraining.",
+    )
+    parser.add_argument(
         "--accelerator",
         type=str,
         default="auto",
@@ -801,6 +859,7 @@ def _run_single(model_name, archetype, target_params, seed, args):
         batch_size=args.batch_size,
         seed=seed,
         force_regenerate=args.force_regenerate,
+        force_retrain=args.force_retrain,
         accelerator=args.accelerator,
         multi_threaded=args.n_jobs > 1,
     )

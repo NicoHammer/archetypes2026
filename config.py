@@ -34,7 +34,12 @@ class MLPConfig:
     dropout: float = 0.1
     sweep: dict[int, MLPHyperparams] = field(
         default_factory=lambda: {
-            10_000: MLPHyperparams(hidden_dims=(64, 64)),  # ~8.6K params
+            50: MLPHyperparams(hidden_dims=(1,)),  # 69 params
+            500: MLPHyperparams(hidden_dims=(8,)),  # 545 params
+            1_000: MLPHyperparams(hidden_dims=(16,)),  # 1089 params
+            2_500: MLPHyperparams(hidden_dims=(32, 16)),  # 2721 params
+            5_000: MLPHyperparams(hidden_dims=(64, 16)),  # 5377 params
+            10_000: MLPHyperparams(hidden_dims=(64, 64)),  # 8641 params
         }
     )
 
@@ -165,7 +170,20 @@ class ProjectConfig:
 
     @property
     def parameter_targets(self) -> list[int]:
-        return [10, 25, 50, 100, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 50_000, 100_000]
+        return [
+            10,
+            25,
+            50,
+            100,
+            500,
+            1_000,
+            2_500,
+            5_000,
+            10_000,
+            20_000,
+            50_000,
+            100_000,
+        ]
 
 
 config = ProjectConfig()

@@ -513,6 +513,7 @@ def _build_model(
                 weight_decay=config.training.weight_decay,
                 task_type=task_type,
                 hidden_dims=hyperparams.hidden_dims,
+                pool_mode=config.cnn.pool_mode,
             )
         else:
             # complex CNN optimised for bigger grids (e.g. 16x16 for the graph problem)

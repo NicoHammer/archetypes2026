@@ -41,10 +41,10 @@ def _():
     from data_generation.gcn_gen import generate_gcn_dataset
     from evaluation.archetype_eval import _build_model as eval_build_model
     from translation.to_cnn import translate_cnn_dataset
+    from translation.to_gcn import translate_gcn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
     from translation.to_rnn import translate_rnn_dataset
     from translation.to_transformer import translate_transformer_dataset
-    from translation.to_gcn import translate_gcn_dataset
 
     return (
         CNNPattern,
@@ -317,19 +317,77 @@ def _(CNNPattern, mo, visualize_pattern):
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
-            "HV lines – shifts & missing blocks", CNNPattern.CORNER
+            "HV lines – shifts & missing blocks", CNNPattern.PARALLEL_DIAGONAL
         )
     )
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Paper visualisation of figures
+    """)
+    return
+
+
 @app.cell
-def _(CNNPattern, mo, visualize_pattern):
-    mo.center(
-        visualize_pattern(
-            "HV lines – shifts & missing blocks", CNNPattern.PARALLEL_DIAGONAL
-        )
-    )
+def _(CNNPattern, generate_cnn_dataset, plt):
+    def visualize_all_patterns():
+        patterns = [
+            ("Horizontal & Vertical", CNNPattern.HV_LINES),
+            ("Diagonal", CNNPattern.DIAGONAL),
+            ("Parallel Diagonal", CNNPattern.PARALLEL_DIAGONAL),
+        ]
+
+        side = 8
+        fig, axs = plt.subplots(3, 2, figsize=(3, 4.5), gridspec_kw={"wspace": 0.2})
+
+        for ax, label in zip(axs[0], ["Class 0", "Class 1"]):
+            ax.set_title(label, fontsize=8, pad=4)
+
+        for row_idx, (name, pattern) in enumerate(patterns):
+            samples = generate_cnn_dataset(
+                num_samples=10,
+                save_path="data/_viz_tmp.pt",
+                n=8,
+                noise_std=0.15,
+                pattern=pattern,
+                brightness=10.0,
+                seed=9999,
+            )
+
+            for col_idx, cls_id in enumerate([0, 1]):
+                ax = axs[row_idx, col_idx]
+
+                imgs = [
+                    s[0].view(side, side).numpy() for s in samples if s[1] == cls_id
+                ]
+
+                if imgs:
+                    ax.imshow(
+                        imgs[0],
+                        cmap="Blues" if cls_id == 0 else "Oranges",
+                        interpolation="nearest",
+                    )
+
+                ax.axis("off")
+
+            axs[row_idx, 0].text(
+                -0.15,
+                0.5,
+                name,
+                transform=axs[row_idx, 0].transAxes,
+                fontsize=7,
+                rotation=90,
+                va="center",
+                ha="right",
+            )
+
+        plt.tight_layout(pad=0.5)
+        return fig
+
+    visualize_all_patterns()
     return
 
 
@@ -403,7 +461,13 @@ def _(Path, pickle):
 @app.cell
 def _(eval_build_model, plt):
     # Parameter size sweeping is not supported, using fixed ones for now
-    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 1_000, "rnn": 20_000, "gcn": 5_000}
+    PARAM_TARGETS = {
+        "mlp": 10_000,
+        "transformer": 20_000,
+        "cnn": 1_500,
+        "rnn": 20_000,
+        "gcn": 5_000,
+    }
 
     # TODO add gcn when it has some meaningful translation layer
     MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn", "gcn"]
@@ -420,7 +484,9 @@ def _(eval_build_model, plt):
 
     # hijack eval build model to prevent code dup
     def build_model(model_type: str):
-        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "spatial")
+        return eval_build_model(
+            model_type, "classification", PARAM_TARGETS[model_type], "spatial"
+        )
 
     return MODEL_COLORS, MODEL_TYPES, build_model
 
@@ -444,7 +510,7 @@ def _(DataLoader, L, PyGDataLoader, build_model, pd):
 
         callbacks = [
             L.pytorch.callbacks.EarlyStopping(
-                monitor="val_metric", patience=40, mode="max", verbose=False
+                monitor="val_metric", patience=75, mode="max", verbose=False
             ),
             # Save the best model so we can use those for the benchmarking at the end
             L.pytorch.callbacks.ModelCheckpoint(
@@ -539,13 +605,19 @@ def _(MODEL_TYPES, np, pd):
         keys = [k for k in _GROUP_KEYS if k in df.columns]
         results = []
         for key_tuple, grp in df.groupby(keys):
-            row = dict(zip(keys, key_tuple if isinstance(key_tuple, tuple) else (key_tuple,)))
+            row = dict(
+                zip(keys, key_tuple if isinstance(key_tuple, tuple) else (key_tuple,))
+            )
             for model in MODEL_TYPES:
                 m_grp = grp[grp["Model"] == model]
                 val_accs = [h[-1] for h in m_grp["val_acc"].tolist() if h]
                 test_accs = [v for v in m_grp["test_acc"].tolist() if v is not None]
-                v_mean, v_std = (np.mean(val_accs), np.std(val_accs)) if val_accs else (0.0, 0.0)
-                t_mean, t_std = (np.mean(test_accs), np.std(test_accs)) if test_accs else (0.0, 0.0)
+                v_mean, v_std = (
+                    (np.mean(val_accs), np.std(val_accs)) if val_accs else (0.0, 0.0)
+                )
+                t_mean, t_std = (
+                    (np.mean(test_accs), np.std(test_accs)) if test_accs else (0.0, 0.0)
+                )
                 row[f"{model.upper()} Val Acc"] = f"{v_mean:.2%} ±{v_std:.2%}"
                 row[f"{model.upper()} Test Acc"] = f"{t_mean:.2%} ±{t_std:.2%}"
                 row[f"{model}_mean"] = v_mean
@@ -566,6 +638,7 @@ def _(
     Parallel,
     delayed,
     mo,
+    np,
     prepare_datasets,
     save_experiment,
     torch,
@@ -590,60 +663,68 @@ def _(
         Then runs all experiments in parallel to sweep on parameters
         """
 
-        # Seq. dataset prep
         for run_idx in range(runs_count):
-            train_seed = 42 + run_idx
+            # From https://numpy.org/doc/2.1/reference/random/generator.html
+            root_random = np.random.SeedSequence(entropy=42 + run_idx)
+            train_seq, val_seq, test_seq = root_random.spawn(3)
 
-            # Need to make sure seeds are not duplicated, so large offsets
-            val_seed = 42 + run_idx + 9999
-            test_seed = 42 + run_idx + 99999
+            train_seed = int(train_seq.generate_state(1)[0])
+            val_seed = int(val_seq.generate_state(1)[0])
+            test_seed = int(test_seq.generate_state(1)[0])
 
             for distraction in distraction_sweep:
                 dist_tag = "distraction" if distraction else "clean"
 
                 for line_length in line_lengths:
                     for pattern in patterns:
-                        for split_seed, split_tag in [
-                            (val_seed, f"val_{dist_tag}"),
-                            (test_seed, f"test_{dist_tag}"),
+                        for split_seed, split_name in [
+                            (val_seed, f"val_r{run_idx}_{dist_tag}"),
+                            (test_seed, f"test_r{run_idx}_{dist_tag}"),
                         ]:
                             prepare_datasets(
                                 pattern,
                                 val_size,
                                 noise,
                                 seed=split_seed,
-                                tag=split_tag,
+                                tag=split_name,
                                 distraction=distraction,
                                 line_length=line_length,
                             )
+
                         for size in sweep_sizes:
                             prepare_datasets(
                                 pattern,
                                 size,
                                 noise,
                                 seed=train_seed,
-                                tag=f"{size}_{dist_tag}",
+                                tag=f"train_r{run_idx}_{size}_{dist_tag}",
                                 distraction=distraction,
                                 line_length=line_length,
                             )
 
-        # Experiment run, captured by Joblib
-        # Needs to be within one function
         def _run_single(
             pattern_name, size, lr, model_type, run_idx, distraction, line_length
         ):
             dist_tag = "distraction" if distraction else "clean"
             base = f"data/cnn_{pattern_name.lower()}"
 
-            # Maybe we can optimise this later on, but foor now fine
-            train_path = f"{base}_{size}_{dist_tag}_ll{line_length}_{model_type}.pt"
-            val_path = f"{base}_val_{dist_tag}_ll{line_length}_{model_type}.pt"
-            test_path = f"{base}_test_{dist_tag}_ll{line_length}_{model_type}.pt"
+            # Ugly but woorks for now
+            train_path = (
+                f"{base}_train_r{run_idx}_{size}_{dist_tag}"
+                f"_ll{line_length}_{model_type}.pt"
+            )
+            val_path = (
+                f"{base}_val_r{run_idx}_{dist_tag}_ll{line_length}_{model_type}.pt"
+            )
+            test_path = (
+                f"{base}_test_r{run_idx}_{dist_tag}_ll{line_length}_{model_type}.pt"
+            )
 
             run_name = (
                 f"{model_type}_{pattern_name}_s{size}_lr{lr}"
                 f"_d{distraction}_ll{line_length}_r{run_idx}"
             )
+
             hist = train_and_evaluate(
                 torch.load(train_path, weights_only=False),
                 torch.load(val_path, weights_only=False),
@@ -665,10 +746,6 @@ def _(
                 **hist,
             }
 
-        # Disclaimer: generative AI was used to set up the parallel structure.
-        # Prompt: sequential code + "How to parallelize this experimental loop
-        # using joblib?" using Claude Sonnet 4.6.
-        # Code below (joblib stuff) was the output, with some manual fixes/modifications to improve readability/functionality
         jobs = [
             delayed(_run_single)(
                 pattern.name, size, lr, model, run_idx, distraction, line_length
@@ -685,9 +762,8 @@ def _(
         gen = Parallel(
             n_jobs=n_jobs, prefer="processes", return_as="generator_unordered"
         )(jobs)
-        title = (
-            f"Training: {save_name}" if save_name else "Training runs"
-        )
+
+        title = f"Training: {save_name}" if save_name else "Training runs"
         all_histories = list(
             mo.status.progress_bar(
                 gen,
@@ -719,9 +795,7 @@ def _(
 @app.cell
 def _(mo):
     # State for current exp.
-    get_current, set_current = mo.state(
-        {"histories": [], "config": None, "name": None}
-    )
+    get_current, set_current = mo.state({"histories": [], "config": None, "name": None})
     return get_current, set_current
 
 
@@ -829,7 +903,10 @@ def _(
     mo.stop(not ui_patterns.value, mo.md("Please select at least one pattern."))
     mo.stop(not ui_samples.value, mo.md("Please select at least one dataset size."))
     mo.stop(not ui_lr_values.value, mo.md("Please select at least one learning rate."))
-    mo.stop(not ui_distraction.value, mo.md("Please select at least one distraction variant."))
+    mo.stop(
+        not ui_distraction.value,
+        mo.md("Please select at least one distraction variant."),
+    )
     mo.stop(not ui_line_lengths.value, mo.md("Please select at least one line length."))
     mo.stop(not ui_exp_name.value.strip(), mo.md("Please provide an experiment name."))
 
@@ -871,13 +948,20 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
     # Disclaimer: generative AI was used to generate the plotting  code
     # Prompt: aggregate results function + "Want to plot the history of the first run and a bar plot of the best runs and the gap between the CNN and the best performing alternative model. Keep the code simple"
     def _variant_cols(df):
-        return [k for k in ["Pattern", "Size", "Distraction", "Line Length"] if k in df.columns]
+        return [
+            k
+            for k in ["Pattern", "Size", "Distraction", "Line Length"]
+            if k in df.columns
+        ]
 
     def variant_label(row):
         dist = "dist" if row["Distraction"] else "clean"
+
         label = f"{row['Pattern']} – {row['Size']} – {dist}"
+
         if "Line Length" in row.index:
             label = f"{label} – ll{int(row['Line Length'])}"
+
         return label
 
     def _filter_runs(histories, **kwargs):
@@ -889,13 +973,14 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
             return None
 
         parts = dict(p.split("=", 1) for p in selection.split(" | ") if "=" in p)
+        print(parts)
         pattern = selection.split(" | ", 1)[0]
         filt = {
             "Pattern": pattern,
             "Size": int(parts["size"]),
             "LR": float(parts["lr"]),
             "Distraction": parts["distraction"] == "True",
-            "Run": 0,
+            "Run": int(parts["run"]),
         }
         if "ll" in parts:
             filt["Line Length"] = int(parts["ll"])
@@ -941,15 +1026,23 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                 subset = subset[subset[c] == v[c]]
             yield variant_label(v), v, subset
 
-    def plot_bars(results, selected_variants=None, title=None):
+    def plot_bars(results, selected_variants=None):
         if not results:
             return None
         df = pd.DataFrame(results)
         rows = []
-        for label, _, subset in _best_per_variant(df):
+
+        for label, variant_row, subset in _best_per_variant(df):
             if selected_variants and label not in selected_variants:
                 continue
-            entry = {"label": label}
+
+            entry = {
+                "label": label,
+                "size": variant_row.get("Size", ""),
+                "distraction": variant_row["Distraction"],
+                "pattern": variant_row.get("Pattern", ""),
+            }
+
             for m in MODEL_TYPES:
                 col = f"{m}_test_mean"
                 if col in subset and subset[col].notna().any():
@@ -957,19 +1050,25 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                     entry[m] = (best[col], best[f"{m}_test_std"])
                 else:
                     entry[m] = (0.0, 0.0)
+
             rows.append(entry)
         if not rows:
             return None
 
-        labels = [r["label"] for r in rows]
+        labels = [
+            f"{r['pattern']}\nSize: {r['size']}{' (with distraction)' if r['distraction'] else ''}"
+            for r in rows
+        ]
+
         x = np.arange(len(labels))
         width = 0.8 / len(MODEL_TYPES)
-        fig, ax = plt.subplots(figsize=(max(4.5, len(labels) * 1.4), 5))
+        fig, ax = plt.subplots(figsize=(max(6, len(labels) * 1.8), 5))
 
         for i, m in enumerate(MODEL_TYPES):
             offset = (i - len(MODEL_TYPES) / 2 + 0.5) * width
             means = [r[m][0] for r in rows]
             stds = [r[m][1] for r in rows]
+
             bars = ax.bar(
                 x + offset,
                 means,
@@ -981,6 +1080,7 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                 edgecolor="white",
                 linewidth=0.5,
             )
+
             for rect, acc in zip(bars, means):
                 ax.text(
                     rect.get_x() + rect.get_width() / 2,
@@ -988,18 +1088,19 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                     f"{acc:.0%}",
                     ha="center",
                     va="bottom",
-                    fontsize=7,
+                    fontsize=8,
                     color="#333",
                 )
 
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=9)
-        ax.set_ylabel("Best Mean Test Acc. ± Std")
-        ax.set_ylim(0, 1.15)
-        ax.set_title(title or "Best test accuracy per dataset variant (with std)")
-        ax.legend(title="Model")
+        ax.set_xticklabels(labels, fontsize=10)
+        ax.set_ylabel("Test Accuracy", fontsize=11, labelpad=8)
+
+        ax.set_ylim(0, 1.05)
+        ax.legend(title="Model", frameon=True)
         ax.grid(axis="y", color="lightgray", linewidth=0.5)
         ax.spines[["top", "right"]].set_visible(False)
+
         plt.tight_layout()
         return fig
 
@@ -1025,7 +1126,11 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
             row = subset.iloc[0]
             label = variant_label(row).replace(" – ", "\n")
             plot_data.append(
-                {"label": label, "gap": cnn_mean - best_alt_mean, "alt": best_alt_name.upper()}
+                {
+                    "label": label,
+                    "gap": cnn_mean - best_alt_mean,
+                    "alt": best_alt_name.upper(),
+                }
             )
 
         plot_data = sorted(plot_data, key=lambda d: d["gap"], reverse=True)[:top_n]
@@ -1072,21 +1177,35 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
 
 @app.cell
 def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
-    def display_experiment(histories, results, run_config, name=None, selected_variants=None):
+    def display_experiment(
+        histories, results, run_config, name=None, selected_variants=None
+    ):
         """Build a standard results display block (bars, gap, table, config)."""
         if not histories:
             return mo.md("_No experiment loaded, run one above or pick a saved file._")
 
         df = pd.DataFrame(results)
-        cols = [c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in df.columns]
-        variant_labels = [variant_label(r) for _, r in df[cols].drop_duplicates().iterrows()]
+        cols = [
+            c
+            for c in ["Pattern", "Size", "Distraction", "Line Length"]
+            if c in df.columns
+        ]
+        variant_labels = [
+            variant_label(r) for _, r in df[cols].drop_duplicates().iterrows()
+        ]
 
-        title = f"Test accuracy — {name}" if name else "Test accuracy"
-        fig_bars = plot_bars(results, selected_variants if selected_variants is not None else variant_labels, title=title)
+        fig_bars = plot_bars(
+            results,
+            selected_variants if selected_variants is not None else variant_labels,
+        )
         fig_gap = plot_gap(results)
 
         display_rows = [
-            {k: v for k, v in r.items() if not (k.endswith("_mean") or k.endswith("_std"))}
+            {
+                k: v
+                for k, v in r.items()
+                if not (k.endswith("_mean") or k.endswith("_std"))
+            }
             for r in results
         ]
 
@@ -1110,6 +1229,7 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
                     )
 
         header = mo.md(f"### Results — `{name}`") if name else mo.md("### Results")
+
         return mo.vstack(
             [
                 header,
@@ -1131,9 +1251,17 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
 @app.cell
 def _(mo, pd, results, variant_label):
     _df = pd.DataFrame(results) if results else pd.DataFrame()
-    _cols = [c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in _df.columns]
-    _labels = [variant_label(r) for _, r in _df[_cols].drop_duplicates().iterrows()] if not _df.empty else []
-    ui_bar_filter = mo.ui.multiselect(options=_labels, value=_labels, label="Bar chart variants")
+    _cols = [
+        c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in _df.columns
+    ]
+    _labels = (
+        [variant_label(r) for _, r in _df[_cols].drop_duplicates().iterrows()]
+        if not _df.empty
+        else []
+    )
+    ui_bar_filter = mo.ui.multiselect(
+        options=_labels, value=_labels, label="Bar chart variants"
+    )
     ui_bar_filter
     return (ui_bar_filter,)
 
@@ -1147,7 +1275,13 @@ def _(
     run_config,
     ui_bar_filter,
 ):
-    display_experiment(histories, results, run_config, name=active_name, selected_variants=ui_bar_filter.value)
+    display_experiment(
+        histories,
+        results,
+        run_config,
+        name=active_name,
+        selected_variants=ui_bar_filter.value,
+    )
     return
 
 
@@ -1160,7 +1294,8 @@ def _(histories, mo):
             {
                 (
                     f"{h['Pattern']} | size={h['Size']} | lr={h['LR']} "
-                    f"| distraction={h['Distraction']} | ll={h.get('Line Length', 3)}"
+                    f"| distraction={h['Distraction']} | ll={h.get('Line Length', 3)} "
+                    f"| run={h['Run']}"
                 )
                 for h in histories
             }
@@ -1427,14 +1562,17 @@ def _(mo):
 @app.cell
 def _(generate_gcn_dataset, mo, plt, torch):
     import networkx as _nx
+
     from translation.to_cnn import graph_grid_layout
 
-    GRID_SIZE=16
+    GRID_SIZE = 16
 
-    _samples = generate_gcn_dataset(size=20, save_path="data/gpgl_debug_raw.pt", seed=42)
+    _samples = generate_gcn_dataset(
+        size=20, save_path="data/gpgl_debug_raw.pt", seed=42
+    )
 
     def unpack_graph(flat_vec):
-        n = 8 # number of nodes
+        n = 8  # number of nodes
         m = flat_vec.view(n, n)
         feats = torch.diag(m)
         adj = m - torch.diag(feats)
@@ -1477,7 +1615,10 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 networkx_graph = debug_info["graph"]
 
                 nx_pos = {
-                    node_index: (continuous_positions[node_index, 0], continuous_positions[node_index, 1])
+                    node_index: (
+                        continuous_positions[node_index, 0],
+                        continuous_positions[node_index, 1],
+                    )
                     for node_index in range(8)
                 }
                 _nx.draw(
@@ -1490,7 +1631,11 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 )
                 axes[row, 0].set_title(f"{class_label} — {layout_mode}")
 
-                axes[row, 1].scatter(continuous_positions[:, 0], continuous_positions[:, 1], c=node_features)
+                axes[row, 1].scatter(
+                    continuous_positions[:, 0],
+                    continuous_positions[:, 1],
+                    c=node_features,
+                )
 
                 for node_index, (x, y) in enumerate(continuous_positions):
                     axes[row, 1].annotate(node_labels[node_index], (x, y))
@@ -1499,14 +1644,19 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 axes[row, 1].set_title(f"{class_label} ({layout_mode}): continuous")
 
                 axes[row, 2].scatter(
-                    grid_positions[:, 0], grid_positions[:, 1],
-                    c=node_features, marker="s",
+                    grid_positions[:, 0],
+                    grid_positions[:, 1],
+                    c=node_features,
+                    marker="s",
                 )
 
                 for node_index, (x, y) in enumerate(grid_positions):
                     axes[row, 2].annotate(
-                        node_labels[node_index], (x, y),
-                        color="white", ha="center", va="center",
+                        node_labels[node_index],
+                        (x, y),
+                        color="white",
+                        ha="center",
+                        va="center",
                     )
 
                 axes[row, 2].set_xlim(0, GRID_SIZE)
@@ -1537,7 +1687,9 @@ def _(mo):
 
 @app.cell
 def _(generate_gcn_dataset, graph_grid_layout, mo, unpack_graph):
-    _samples = generate_gcn_dataset(size=512, save_path="data/gpgl_debug_raw.pt", seed=13)
+    _samples = generate_gcn_dataset(
+        size=512, save_path="data/gpgl_debug_raw.pt", seed=13
+    )
 
     def vertexLossStats():
         total_nodes = 0
@@ -1557,10 +1709,7 @@ def _(generate_gcn_dataset, graph_grid_layout, mo, unpack_graph):
             total_nodes += 8
             lost_nodes += 8 - len(unique)
 
-
-        return mo.md(
-            f"Lost nodes: **{lost_nodes}** over **512** graphs"
-        )
+        return mo.md(f"Lost nodes: **{lost_nodes}** over **512** graphs")
 
     vertexLossStats()
     return
@@ -1599,7 +1748,9 @@ def _(
         for mode in _GRAPH_MODES:
             translate_cnn_dataset(raw, f"data/gcn_{tag}_{mode}.pt", graphMode=mode)
 
-    def run_graph_experiment(sweep_sizes, learning_rates, runs_count, epochs, n_jobs, save_name=None):
+    def run_graph_experiment(
+        sweep_sizes, learning_rates, runs_count, epochs, n_jobs, save_name=None
+    ):
         val_size = 512
         for run_idx in range(runs_count):
             _prep_gcn(val_size, 10000 + run_idx, f"val_{run_idx}")
@@ -1609,10 +1760,14 @@ def _(
 
         def _run(size, lr, mode, run_idx):
             hist = train_and_evaluate(
-                torch.load(f"data/gcn_train_{size}_{run_idx}_{mode}.pt", weights_only=False),
+                torch.load(
+                    f"data/gcn_train_{size}_{run_idx}_{mode}.pt", weights_only=False
+                ),
                 torch.load(f"data/gcn_val_{run_idx}_{mode}.pt", weights_only=False),
                 torch.load(f"data/gcn_test_{run_idx}_{mode}.pt", weights_only=False),
-                "cnn", lr, epochs,
+                "cnn",
+                lr,
+                epochs,
                 run_name=f"graph_{mode}_s{size}_lr{lr}_r{run_idx}",
                 seed=42 + run_idx,
             )
@@ -1625,12 +1780,21 @@ def _(
             for mode in _GRAPH_MODES
             for run_idx in range(runs_count)
         ]
-        gen = Parallel(n_jobs=n_jobs, prefer="processes", return_as="generator_unordered")(jobs)
+        gen = Parallel(
+            n_jobs=n_jobs, prefer="processes", return_as="generator_unordered"
+        )(jobs)
         all_histories = list(
-            mo.status.progress_bar(gen, total=len(jobs), title="Graph translation comparison")
+            mo.status.progress_bar(
+                gen, total=len(jobs), title="Graph translation comparison"
+            )
         )
 
-        cfg = {"sweep_sizes": sweep_sizes, "learning_rates": learning_rates, "runs_count": runs_count, "epochs": epochs}
+        cfg = {
+            "sweep_sizes": sweep_sizes,
+            "learning_rates": learning_rates,
+            "runs_count": runs_count,
+            "epochs": epochs,
+        }
         if save_name:
             save_experiment(save_name, all_histories, cfg)
         return all_histories, cfg
@@ -1698,7 +1862,9 @@ def _(
                 sub = df[(df["GraphMode"] == mode) & (df["Size"] == size)]
                 best_lr = sub.groupby("LR")["test_acc"].mean().idxmax()
                 accs = sub[sub["LR"] == best_lr]["test_acc"]
-                rows.append({"Mode": mode, "Size": size, "Mean": accs.mean(), "Std": accs.std()})
+                rows.append(
+                    {"Mode": mode, "Size": size, "Mean": accs.mean(), "Std": accs.std()}
+                )
         rdf = pd.DataFrame(rows)
 
         colors = [MODEL_COLORS["cnn"], MODEL_COLORS["mlp"], MODEL_COLORS["rnn"]]
@@ -1708,8 +1874,13 @@ def _(
         for i, mode in enumerate(modes):
             mdf = rdf[rdf["Mode"] == mode].sort_values("Size")
             ax.bar(
-                x + (i - 1) * width, mdf["Mean"], width,
-                yerr=mdf["Std"], capsize=4, label=mode, color=colors[i],
+                x + (i - 1) * width,
+                mdf["Mean"],
+                width,
+                yerr=mdf["Std"],
+                capsize=4,
+                label=mode,
+                color=colors[i],
             )
         ax.set_xticks(x)
         ax.set_xticklabels(sizes)
@@ -1723,11 +1894,148 @@ def _(
         plt.tight_layout()
         return fig
 
-    mo.vstack([
-        mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
-        ui_graph_run,
-        _plot_graph_results(graph_histories),
-    ])
+    mo.vstack(
+        [
+            mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
+            ui_graph_run,
+            _plot_graph_results(graph_histories),
+        ]
+    )
+    return
+
+
+@app.cell
+def _(plt):
+    import matplotlib.patches as patches
+
+    def draw_simple_cnn_architecture(
+        input_shape=(1, 8, 8), hidden_dims=(4, 4), dropout=0.1, num_classes=2
+    ):
+        """
+        Generates a block diagram matching the visual style of the reference image
+        tailored to the SimpleCNN PyTorch implementation.
+        """
+        # Background and text styling configuration
+        bg_color = "#2c303b"  # Dark slate background
+        box_color = "none"  # Transparent box fill
+        edge_color = "#a0aab0"  # Light grey borders/arrows
+        text_color = "#d0d5db"  # Off-white text
+
+        fig, ax = plt.subplots(figsize=(14, 3.5), facecolor=bg_color)
+        ax.set_facecolor(bg_color)
+
+        # 1. Trace dimensions through the actual SimpleCNN layers
+        # SimpleCNN uses padding=1, kernel_size=3, stride=1 -> Spatial dimensions stay constant
+        blocks = []
+        current_channels, h, w = input_shape
+
+        for idx, out_ch in enumerate(hidden_dims):
+            # Convolution Block
+            blocks.append(
+                {
+                    "title": "Convolution Block",
+                    "lines": [
+                        f"filter shape: (3,3)",
+                        f"{out_ch} filters",
+                        f"BatchNorm2d + ReLU",
+                        f"({out_ch},{h},{w})",
+                    ],
+                }
+            )
+            current_channels = out_ch
+
+        # Global Average Pooling + Classifier Block
+        blocks.append(
+            {
+                "title": "GlobalAvgPool\n+ Classifier",
+                "lines": [
+                    f"AdaptiveAvgPool2d(1)",
+                    f"Linear({current_channels} -> {max(current_channels // 2, 8)})",
+                    f"Linear -> {num_classes} class(es)",
+                    f"({num_classes},)",
+                ],
+            }
+        )
+
+        # 2. Plotting parameters
+        box_width = 2.5
+        box_height = 1.6
+        spacing = 0.6
+        start_x = 0.5
+        y_pos = 0.5
+
+        # Draw blocks and arrows dynamically
+        for i, block in enumerate(blocks):
+            x_pos = start_x + i * (box_width + spacing)
+
+            # Draw the block rectangle
+            rect = patches.Rectangle(
+                (x_pos, y_pos),
+                box_width,
+                box_height,
+                linewidth=1.5,
+                edgecolor=edge_color,
+                facecolor=box_color,
+            )
+            ax.add_patch(rect)
+
+            # Block Title (Header)
+            ax.text(
+                x_pos + box_width / 2,
+                y_pos + box_height - 0.3,
+                block["title"],
+                color=text_color,
+                fontsize=15,
+                weight="bold",
+                ha="center",
+                va="center",
+            )
+
+            # Layer Details (Subtext)
+            detail_text = "\n".join(block["lines"])
+            ax.text(
+                x_pos + box_width / 2,
+                y_pos + (box_height - 0.4) / 2,
+                detail_text,
+                color=text_color,
+                fontsize=10,
+                ha="center",
+                va="center",
+                linespacing=1.3,
+            )
+
+            # Connect to next block if not the last one
+            if i < len(blocks) - 1:
+                arrow_start_x = x_pos + box_width
+                arrow_end_x = arrow_start_x + spacing
+                arrow_y = y_pos + box_height / 2
+
+                ax.annotate(
+                    "",
+                    xy=(arrow_end_x, arrow_y),
+                    xytext=(arrow_start_x, arrow_y),
+                    arrowprops=dict(
+                        arrowstyle="-|>", color=edge_color, lw=1.5, mutation_scale=12
+                    ),
+                )
+
+        # Clean up axes constraints and padding
+        total_width = start_x + len(blocks) * (box_width + spacing)
+        ax.set_xlim(0, total_width - spacing + start_x)
+        ax.set_ylim(0, y_pos + box_height + 0.5)
+        ax.axis("off")
+
+        plt.tight_layout()
+        plt.savefig(
+            "simple_cnn_architecture.png",
+            dpi=200,
+            facecolor=fig.get_facecolor(),
+            edgecolor="none",
+        )
+        plt.show()
+
+    # Run the function to generate and display the block diagram
+    draw_simple_cnn_architecture()
     return
 
 

@@ -9,25 +9,14 @@ from data_generation.label import Label
 
 
 class CNNPattern(Enum):
-    # (type, allow_missing, allow_randomized, allow_distraction)
-    HV_LINES = ("hv", False, False)
-    HV_LINES_MISSING = ("hv", True, False)
-    HV_LINES_RANDOMIZED = ("hv", False, True)
-    HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
+    HV_LINES = "Horizontal & Vertical"
+    DIAGONAL = "Diagonal"
 
-    DIAGONAL = ("diagonal", False, False)
-    DIAGONAL_MISSING = ("diagonal", True, False)
-    DIAGONAL_RANDOMIZED = ("diagonal", False, True)
-    DIAGONAL_MISSING_RANDOMIZED = ("diagonal", True, True)
+    SMILEY = "Smiley"
+    PARALLEL_DIAGONAL = "Parallel Diagonal"
 
-    CORNER = ("corner", False, False)
-    SMILEY = ("smiley", False, False)
-    PARALLEL_DIAGONAL = ("parallel_diagonal", False, False)
-
-    def __init__(self, type: str, allow_missing: bool, allow_randomized: bool):
+    def __init__(self, type: str) -> None:
         self.type = type
-        self.allow_missing = allow_missing
-        self.allow_randomized = allow_randomized
 
 
 type RawCNNSample = tuple[torch.Tensor, int, Label]
@@ -43,7 +32,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
-        pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+        pattern: CNNPattern = CNNPattern.PARALLEL_DIAGONAL,
         distraction: bool = False,
         line_length: int = 3,
     ) -> None:
@@ -61,63 +50,6 @@ class CNNDataset(Dataset[RawCNNSample]):
 
     def __len__(self) -> int:
         return self.size
-
-    def _apply_missing_logic(
-        self,
-        coords: list[tuple[int, int]],
-        generator: torch.Generator,
-    ) -> list[tuple[int, int]]:
-        """Helper to randomly cut out middle pixel(s) of a line.
-        50% probability to drop each middle pixel.
-        """
-        if not self.pattern.allow_missing or len(coords) < 3:
-            return coords
-
-        endpoints = [coords[0], coords[-1]]
-        middle_candidates = coords[1:-1]
-
-        kept_middles = [
-            pt
-            for pt in middle_candidates
-            if torch.rand(1, generator=generator).item() > 0.6667
-        ]
-
-        return endpoints + kept_middles
-
-    def _apply_randomized_logic(
-        self,
-        coords: list[tuple[int, int]],
-        generator: torch.Generator,
-        y: int,
-    ) -> list[tuple[int, int]]:
-        """Helper to shift middle pixel(s)"""
-        if len(coords) < 3:
-            return coords
-
-        new_coords = list(coords)
-        middle_indices = range(1, len(new_coords) - 1)  # [1] or [1, 2]
-
-        for idx in middle_indices:
-            r, c = new_coords[idx]
-            if self.pattern.type == "hv":
-                # horizontal & vertical shifts
-                shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
-                new_coords[idx] = (max(0, min(7, r + shift)), c)
-
-            elif self.pattern.type == "diagonal":
-                # Only horizontal/vertical adjustments to shift off the diagonal
-                dc = 0
-
-                # 2/3 chance to stay in place, 1/3 chance to shift
-                if torch.rand(1, generator=generator).item() > 0.66:
-                    if torch.rand(1, generator=generator).item() > 0.5:
-                        dc = 1  # right
-                    else:
-                        dc = -1  # left
-
-                new_coords[idx] = (max(0, min(7, r)), max(0, min(7, c + dc)))
-
-        return new_coords
 
     def _get_hv_lines(
         self, generator: torch.Generator
@@ -146,12 +78,7 @@ class CNNDataset(Dataset[RawCNNSample]):
             for i in range(length):
                 full_coords.append((r_start + i, c))
 
-        if self.pattern.allow_randomized:
-            full_coords = self._apply_randomized_logic(full_coords, generator, y)
-
-        final_coords = self._apply_missing_logic(full_coords, generator)
-
-        return final_coords, y
+        return full_coords, y
 
     def _get_diagonal(
         self, generator: torch.Generator
@@ -178,11 +105,7 @@ class CNNDataset(Dataset[RawCNNSample]):
 
         full_coords = [(r_start + r, c_start + c) for r, c in full_coords_rel]
 
-        if self.pattern.allow_randomized:
-            full_coords = self._apply_randomized_logic(full_coords, generator, y)
-
-        final_coords = self._apply_missing_logic(full_coords, generator)
-        return final_coords, y
+        return full_coords, y
 
     def _get_smiley(
         self, generator: torch.Generator
@@ -257,9 +180,10 @@ class CNNDataset(Dataset[RawCNNSample]):
         long_rows = [r for r, c in long_coords]
         long_cols = [c for r, c in long_coords]
 
+        gap = 1
         # Create forbidden zone, just the main diagonal with a gap of one
-        min_r, max_r = min(long_rows) - 1, max(long_rows) + 1
-        min_c, max_c = min(long_cols) - 1, max(long_cols) + 1
+        min_r, max_r = min(long_rows) - gap, max(long_rows) + gap
+        min_c, max_c = min(long_cols) - gap, max(long_cols) + gap
 
         valid_starts = []
         for r in range(7):
@@ -288,6 +212,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         # Pattern generation routing
         if self.pattern.type == "hv":
             coords, y = self._get_hv_lines(generator)
+
             for r, c in coords:
                 x[r, c] += self.brightness
 

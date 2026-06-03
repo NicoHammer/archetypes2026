@@ -42,7 +42,6 @@ class SimpleCNN(ArchetypeModel):
             nn.Conv2d(in_ch, out_ch, kernel_size=3, stride=stride, padding=1),
             nn.BatchNorm2d(out_ch),
             nn.ReLU(),
-            nn.Dropout2d(p=dropout),
         )
 
     def forward(self, x):

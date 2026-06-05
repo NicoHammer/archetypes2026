@@ -4,7 +4,6 @@ from torch import nn
 from models.base import ArchetypeModel
 
 
-# old, more simple CNN optimised for spatial binary classification
 class SimpleCNN(ArchetypeModel):
     def __init__(
         self,
@@ -15,29 +14,35 @@ class SimpleCNN(ArchetypeModel):
         in_channels: int = 1,
         num_classes: int = 1,
         task_type: str = "classification",
+        pool_mode: str = "gap",  # flatten for smiley pattern
     ):
         super().__init__(learning_rate=learning_rate, weight_decay=weight_decay)
         self.save_hyperparameters()
 
-        # Use approach from https://www.deeplearningbook.org/contents/convnets.html
-        # Just simple 3x3 receptive field, then put information into channels
-        # Following the rule: increase channels per layer to capture more complex patterns, following the doubling rule from Geron ("double the number of feature maps per layer")
         self.features = nn.Sequential()
         in_ch = in_channels
         for out_ch in hidden_dims:
-            self.features.append(self._make_conv_block(in_ch, out_ch))
+            self.features.append(self._make_conv_block(in_ch, out_ch, dropout))
             in_ch = out_ch
 
         self.global_pool = nn.AdaptiveAvgPool2d(1)
+        classifier_in = hidden_dims[-1]
+
+        hidden_cls = max(classifier_in // 2, 8)
         self.classifier = nn.Sequential(
-            nn.Flatten(), nn.Linear(hidden_dims[-1], num_classes)
+            nn.Flatten(),
+            nn.Linear(classifier_in, hidden_cls),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_cls, num_classes),
         )
 
-    def _make_conv_block(self, in_ch, out_ch, stride=1):
+    def _make_conv_block(self, in_ch, out_ch, dropout: float = 0.1, stride=1):
         return nn.Sequential(
             nn.Conv2d(in_ch, out_ch, kernel_size=3, stride=stride, padding=1),
             nn.BatchNorm2d(out_ch),
             nn.ReLU(),
+            nn.Dropout2d(p=dropout),
         )
 
     def forward(self, x):

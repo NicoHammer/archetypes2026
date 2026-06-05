@@ -82,7 +82,7 @@ def _(config, generate_cnn_dataset, plt, ui_noise):
             noise_std=ui_noise.value,
             pattern=pattern,
             brightness=10.0,
-            seed=700,
+            seed=99,
             distraction=distraction,
         )
 
@@ -303,6 +303,36 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
+@app.cell
+def _(CNNPattern, mo, visualize_pattern):
+    mo.center(
+        visualize_pattern(
+            "HV lines – shifts & missing blocks", CNNPattern.SMILEY, False
+        )
+    )
+    return
+
+
+@app.cell
+def _(CNNPattern, mo, visualize_pattern):
+    mo.center(
+        visualize_pattern(
+            "HV lines – shifts & missing blocks", CNNPattern.CORNER
+        )
+    )
+    return
+
+
+@app.cell
+def _(CNNPattern, mo, visualize_pattern):
+    mo.center(
+        visualize_pattern(
+            "HV lines – shifts & missing blocks", CNNPattern.PARALLEL_DIAGONAL
+        )
+    )
+    return
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
@@ -373,7 +403,7 @@ def _(Path, pickle):
 @app.cell
 def _(eval_build_model, plt):
     # Parameter size sweeping is not supported, using fixed ones for now
-    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 20_000, "rnn": 20_000, "gcn": 5_000}
+    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 1_000, "rnn": 20_000, "gcn": 5_000}
 
     # TODO add gcn when it has some meaningful translation layer
     MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn", "gcn"]
@@ -390,7 +420,7 @@ def _(eval_build_model, plt):
 
     # hijack eval build model to prevent code dup
     def build_model(model_type: str):
-        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "relational")
+        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "spatial")
 
     return MODEL_COLORS, MODEL_TYPES, build_model
 
@@ -703,7 +733,7 @@ def _(CNNPattern, list_experiments, mo):
         label="Patterns to Sweep",
     )
     ui_samples = mo.ui.multiselect(
-        options=["128", "256", "512", "1024", "2048"],
+        options=["16", "32", "64", "128", "256", "512", "1024", "2048", "4096"],
         value=["256", "512"],
         label="Dataset Sizes (Sweep)",
     )
@@ -1461,10 +1491,10 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 axes[row, 0].set_title(f"{class_label} — {layout_mode}")
 
                 axes[row, 1].scatter(continuous_positions[:, 0], continuous_positions[:, 1], c=node_features)
-            
+
                 for node_index, (x, y) in enumerate(continuous_positions):
                     axes[row, 1].annotate(node_labels[node_index], (x, y))
-                
+
                 axes[row, 1].set_aspect("equal")
                 axes[row, 1].set_title(f"{class_label} ({layout_mode}): continuous")
 
@@ -1472,13 +1502,13 @@ def _(generate_gcn_dataset, mo, plt, torch):
                     grid_positions[:, 0], grid_positions[:, 1],
                     c=node_features, marker="s",
                 )
-            
+
                 for node_index, (x, y) in enumerate(grid_positions):
                     axes[row, 2].annotate(
                         node_labels[node_index], (x, y),
                         color="white", ha="center", va="center",
                     )
-                
+
                 axes[row, 2].set_xlim(0, GRID_SIZE)
                 axes[row, 2].set_ylim(0, GRID_SIZE)
                 axes[row, 2].grid(True)

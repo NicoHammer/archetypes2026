@@ -1,4 +1,3 @@
-import math
 from pathlib import Path
 
 import networkx as nx
@@ -16,7 +15,7 @@ class GCNDataset(Dataset):
         self,
         size: int | None = None,
         n: int | None = None,
-        noise_std: float = 0.15,
+        noise_std: float | None = None,
         edge_dropout_prob: float | None = None,
         edge_rewire_prob: float | None = None,
         seed: int = 42,
@@ -27,7 +26,7 @@ class GCNDataset(Dataset):
             else (config.data.num_samples + config.data.test_size)
         )
         self.d = n if n is not None else config.data.input_dim
-        self.noise_std = noise_std
+        self.noise_std = noise_std if noise_std is not None else config.gcn.noise_std
         self.edge_dropout_prob = (
             edge_dropout_prob
             if edge_dropout_prob is not None
@@ -41,7 +40,7 @@ class GCNDataset(Dataset):
         self.seed = seed
 
         # calculate graph size N based on vector dimension d
-        self.N = int(math.sqrt(self.d))
+        self.N = int(self.d**0.5)
         if self.N * self.N != self.d:
             raise ValueError(f"Vector dimension d={self.d} must be a perfect square.")
         if self.N < 8 or self.N % 4 != 0:
@@ -57,90 +56,91 @@ class GCNDataset(Dataset):
 
         y = idx % 2
 
-        G = nx.cycle_graph(self.N)
+        G = nx.DiGraph()
+        G.add_nodes_from(range(self.N))
+
+        for i in range(self.N):
+            for j in range(self.N):
+                if i != j:
+                    G.add_edge(i, j, weight=0.0)
+
+        # node roles:
+        # 0, 1: the twins
+        # 2, 3: the handlers (firewalls)
+        # 7: the anchor
+        # 4, 5, 6: the random routing fabric
+
+        core_edges = [
+            (0, 2),
+            (1, 3),  # twins point to handlers
+            (2, 1),
+            (3, 0),  # handlers point back to opposite twins (CNN Cover-Up)
+        ]
+
+        # generate the random routing fabric
+        fabric_nodes = [4, 5, 6]
+        fabric_edges = []
+        for u in fabric_nodes:
+            for v in fabric_nodes:
+                if u != v and torch.rand(1, generator=feature_generator).item() < 0.4:
+                    fabric_edges.append((u, v))
+
+        # randomly assign roles within the fabric
+        shuffled_fabric = torch.randperm(3, generator=feature_generator).tolist()
+        true_gate = fabric_nodes[shuffled_fabric[0]]
+        false_gate = fabric_nodes[shuffled_fabric[1]]
+
+        # sever all incoming fabric edges to the true gate
+        # guarantees the negative signal (routed to false gate) cannot reach the true gate and anchor
+        fabric_edges = [(u, v) for (u, v) in fabric_edges if v != true_gate]
+        core_edges.extend(fabric_edges)
+
+        # ensure the true gate reaches the anchor
+        core_edges.append((2, true_gate))
+        core_edges.append((true_gate, 7))
+
+        # ensure the false gate receives signal but doesn't directly reach the anchor
+        core_edges.append((3, false_gate))
+
+        # symmetrical grafting
+        # remove the anchor [7] from the grafting pool
+        for u in fabric_nodes:
+            # random incoming to twins
+            if torch.rand(1, generator=feature_generator).item() < 0.3:
+                core_edges.append((u, 0))
+                core_edges.append((u, 1))
+
+        for u, v in core_edges:
+            G[u][v]["weight"] = 1.0
 
         base_features = (
             torch.randn(self.N, generator=feature_generator) * self.noise_std
         )
 
-        nx_seed = int(
-            torch.randint(0, 100000, (1,), generator=feature_generator).item()
-        )
+        # feature assignment
+        base_features[7] += 100.0
 
-        while True:
-            G = nx.erdos_renyi_graph(self.N, p=0.67, seed=nx_seed)
+        shuffled_features = base_features.clone()
 
-            valid_targets = [n for n, d in G.degree() if 2 <= d <= self.N // 2]
+        f_pos = 30.0
+        f_neg = -30.0
 
-            target = None
-            n_signal = []
-            nn_signal = []
+        if y == 1:
+            # Class 1: +30 routes to Handler A (2) -> True Gate -> Anchor (7)
+            shuffled_features[0] += f_pos
+            shuffled_features[1] += f_neg
+        else:
+            # Class 0: -30 routes to Handler A (2) -> True Gate -> Anchor (7)
+            shuffled_features[0] += f_neg
+            shuffled_features[1] += f_pos
 
-            for t in valid_targets:
-                neighbors = list(G.neighbors(t))
-                non_neighbors = [n for n in G.nodes() if n not in neighbors and n != t]
+        base_features = shuffled_features
 
-                deg_n_counts = {}
-                for n in neighbors:
-                    d = G.degree(n)
-                    deg_n_counts[d] = deg_n_counts.get(d, 0) + 1
-
-                deg_nn_map = {}
-                for nn in non_neighbors:
-                    d = G.degree(nn)
-                    deg_nn_map.setdefault(d, []).append(nn)
-
-                can_match = True
-                temp_nn_signal = []
-                for d, count in deg_n_counts.items():
-                    if d not in deg_nn_map or len(deg_nn_map[d]) < count:
-                        can_match = False
-                        break
-                    temp_nn_signal.extend(deg_nn_map[d][:count])
-
-                if can_match:
-                    temp_unselected = [
-                        n
-                        for n in G.nodes()
-                        if n not in [t] + neighbors + temp_nn_signal
-                    ]
-
-                    # lookahead check: ensure no unselected node mimics a hub
-                    has_spurious_hub = False
-                    for u in temp_unselected:
-                        u_neighbors = list(G.neighbors(u))
-                        if not u_neighbors:
-                            continue
-
-                        is_exclusively_n_signal = all(
-                            nbr in neighbors for nbr in u_neighbors
-                        )
-                        is_exclusively_nn_signal = all(
-                            nbr in temp_nn_signal for nbr in u_neighbors
-                        )
-
-                        if is_exclusively_n_signal or is_exclusively_nn_signal:
-                            has_spurious_hub = True
-                            break
-
-                    if not has_spurious_hub:
-                        target = t
-                        n_signal = neighbors
-                        nn_signal = temp_nn_signal
-                        break
-
-            if target is not None:
-                break
-
-            nx_seed += 1
-
-        nx.set_edge_attributes(G, 1.0, "weight")
-
-        # --- Topological Noise Injection ---
+        # topological noise injection
         if self.edge_rewire_prob > 0.0 or self.edge_dropout_prob > 0.0:
             topo_generator = torch.Generator().manual_seed(pair_seed + 999)
 
-            # 1. Edge Rewiring
+            # edge rewiring
             if self.edge_rewire_prob > 0.0:
                 edges = list(G.edges())
                 nodes = list(G.nodes())
@@ -150,7 +150,7 @@ class GCNDataset(Dataset):
                         < self.edge_rewire_prob
                     ):
                         G.remove_edge(u, v)
-                        # Pick a random new edge
+                        # pick a random new edge
                         while True:
                             new_u = nodes[
                                 torch.randint(
@@ -166,7 +166,7 @@ class GCNDataset(Dataset):
                                 G.add_edge(new_u, new_v, weight=1.0)
                                 break
 
-            # 2. Edge Dropout
+            # edge dropout
             if self.edge_dropout_prob > 0.0:
                 edges = list(G.edges())
                 for u, v in edges:
@@ -175,42 +175,6 @@ class GCNDataset(Dataset):
                         < self.edge_dropout_prob
                     ):
                         G.remove_edge(u, v)
-        # -----------------------------------
-
-        unselected = [n for n in G.nodes() if n not in [target] + n_signal + nn_signal]
-
-        HIGH_VAL = 5.0
-        LOW_VAL = -5.0
-        num_sig = len(n_signal)
-
-        noise_target = base_features[0]
-        noise_high = base_features[1 : 1 + num_sig]
-        noise_low = base_features[1 + num_sig : 1 + 2 * num_sig]
-        noise_unselected = base_features[1 + 2 * num_sig :]
-
-        high_vals = HIGH_VAL + noise_high
-        low_vals = LOW_VAL + noise_low
-
-        shuffled_features = torch.zeros(self.N)
-        shuffled_features[target] = noise_target
-
-        for i, n in enumerate(unselected):
-            shuffled_features[n] = noise_unselected[i]
-
-        # distribute the exact same high_vals and low_vals based on class
-        if y == 1:
-            for i, n in enumerate(n_signal):
-                shuffled_features[n] = high_vals[i]
-            for i, n in enumerate(nn_signal):
-                shuffled_features[n] = low_vals[i]
-        else:
-            for i, n in enumerate(n_signal):
-                shuffled_features[n] = low_vals[i]
-            for i, n in enumerate(nn_signal):
-                shuffled_features[n] = high_vals[i]
-
-        # shift the entire identical multiset up by 5.0
-        base_features = shuffled_features + 5.0
 
         mapping = dict(
             zip(
@@ -240,7 +204,7 @@ def generate_gcn_dataset(
     save_path: str | Path,
     num_samples: int | None = None,
     n: int | None = None,
-    noise_std: float = 0.15,
+    noise_std: float | None = None,
     edge_dropout_prob: float | None = None,
     edge_rewire_prob: float | None = None,
     seed: int = 42,

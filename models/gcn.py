@@ -1,9 +1,8 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch_geometric.nn import GCNConv, GATConv, SAGEConv, GraphConv, global_add_pool
+from torch_geometric.nn import GATConv, GCNConv, GraphConv, SAGEConv, global_add_pool
 
-from torch_geometric.utils import add_self_loops
 from models.base import ArchetypeModel
 
 
@@ -41,19 +40,16 @@ class GCN(ArchetypeModel):
         }
         if self.conv_method not in conv_dict:
             raise ValueError(f"Unsupported conv_method: {self.conv_method}")
-            
+
         ConvLayer = conv_dict[self.conv_method]
 
         # input layer
-        kwargs = {"normalize": False} if self.conv_method == "GCNConv" else {}
-        self.layers.append(ConvLayer(node_dim, hidden_dims[0], **kwargs))
+        self.layers.append(ConvLayer(node_dim, hidden_dims[0]))
         self.norms.append(nn.LayerNorm(hidden_dims[0]))
 
         # hidden layers
         for i in range(1, len(hidden_dims)):
-            self.layers.append(
-                ConvLayer(hidden_dims[i - 1], hidden_dims[i], **kwargs)
-            )
+            self.layers.append(ConvLayer(hidden_dims[i - 1], hidden_dims[i]))
             self.norms.append(nn.LayerNorm(hidden_dims[i]))
 
         self.dropout = nn.Dropout(dropout)
@@ -66,13 +62,6 @@ class GCN(ArchetypeModel):
         edge_weight: torch.Tensor,
         batch: torch.Tensor,
     ) -> torch.Tensor:
-
-        # GCNConv drops self-loops when normalize=False, so we must add them manually
-        if self.conv_method == "GCNConv":
-            edge_index, edge_weight = add_self_loops(
-                edge_index, edge_weight, fill_value=1.0, num_nodes=x.size(0)
-            )
-
         # message passing with continuous edge weights
         for layer, norm in zip(self.layers, self.norms):
             if self.conv_method in ["GCNConv", "GraphConv"]:

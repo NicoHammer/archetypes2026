@@ -31,7 +31,7 @@ def _coerce_to_graph(item: Any) -> Data:
     elif datatype == Label.RELATIONAL:
         # calculate N from the vector
         d = x_1d.shape[0]
-        N = int(math.sqrt(d))
+        N = int(d**0.5)
         matrix = x_1d.view(N, N)
 
         # extract node features (diagonal) -> Shape [N, 1]
@@ -84,7 +84,7 @@ def _coerce_to_graph(item: Any) -> Data:
         # nodes: each element in the d-dimensional vector is a pixel (node) with 1 feature
         x_nodes = x_1d.unsqueeze(1)
         d = x_1d.shape[0]
-        N = int(math.sqrt(d))  # e.g., 8 for d=64
+        N = int(d**0.5)  # e.g., 8 for d=64
         
         indices = torch.arange(d).view(N, N)
         

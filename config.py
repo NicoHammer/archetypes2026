@@ -136,22 +136,24 @@ class CNNConfig:
     pool_mode: str = "gap"  # "gap" or "flatten"
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
-            # 1_0: CNNHyperparams(hidden_dims=(1,)),
+            1_0: CNNHyperparams(hidden_dims=(1,)),
             # 26 params
             # 25: CNNHyperparams(hidden_dims=(1, 1)),
             # 47 params
-            # 50: CNNHyperparams(hidden_dims=(2, 1)),
+            50: CNNHyperparams(hidden_dims=(2, 2)),
             # 129 params
             # 100: CNNHyperparams(hidden_dims=(4, 2)),
             # 401 params
-            500: CNNHyperparams(hidden_dims=(8, 4)),
-            # 1_000: CNNHyperparams(hidden_dims=(8, 8)),
+            500: CNNHyperparams(hidden_dims=(4, 4)),
+            1000: CNNHyperparams(hidden_dims=(8, 8)),
+            #
             # 705 params
             1_000: CNNHyperparams(hidden_dims=(8, 16)),
             # ~6.0K
-            # 2_500: CNNHyperparams(hidden_dims=(8, 16, 16)),
-            # 5_000: CNNHyperparams(hidden_dims=(8, 16, 32)),
-            # 10_000: CNNHyperparams(hidden_dims=(16, 32)),
+            5_000: CNNHyperparams(hidden_dims=(16, 16)),
+            10_000: CNNHyperparams(hidden_dims=(16, 32)),
+            # 20_000: CNNHyperparams(hidden_dims=(8, 32)),
+            # 25_000: CNNHyperparams(hidden_dims=(32, 8)),
             # 20_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
             # 10_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
             # going above 6K not tested yet

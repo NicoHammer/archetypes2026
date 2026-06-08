@@ -210,18 +210,18 @@ class CNNDataset(Dataset[RawCNNSample]):
         x = torch.randn(8, 8, generator=generator)
 
         # Pattern generation routing
-        if self.pattern.type == "hv":
+        if self.pattern == CNNPattern.HV_LINES:
             coords, y = self._get_hv_lines(generator)
 
             for r, c in coords:
                 x[r, c] += self.brightness
 
-        elif self.pattern.type == "diagonal":
+        elif self.pattern == CNNPattern.DIAGONAL:
             coords, y = self._get_diagonal(generator)
             for r, c in coords:
                 x[r, c] += self.brightness
 
-        elif self.pattern.type == "smiley":
+        elif self.pattern == CNNPattern.SMILEY:
             eye_coords, mouth_coords, y = self._get_smiley(generator)
             coords = eye_coords + mouth_coords
 
@@ -230,7 +230,7 @@ class CNNDataset(Dataset[RawCNNSample]):
 
             for r, c in mouth_coords:
                 x[r, c] += self.brightness
-        elif self.pattern.type == "parallel_diagonal":
+        elif self.pattern == CNNPattern.PARALLEL_DIAGONAL:
             long_coords, short_coords, y = self._get_parallel_diagonal(generator)
             coords = long_coords + short_coords
 
@@ -242,6 +242,8 @@ class CNNDataset(Dataset[RawCNNSample]):
             # Saves some trouble
             for r, c in short_coords:
                 x[r, c] += self.brightness * 1.5
+        else:
+            raise ValueError(f"Unknown pattern type: {self.pattern.type}")
 
         # Distraction Logic
         if self.distraction:

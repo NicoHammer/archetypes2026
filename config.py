@@ -148,7 +148,6 @@ class CNNConfig:
             1000: CNNHyperparams(hidden_dims=(8, 8)),
             #
             # 705 params
-            1_000: CNNHyperparams(hidden_dims=(8, 16)),
             # ~6.0K
             5_000: CNNHyperparams(hidden_dims=(16, 16)),
             10_000: CNNHyperparams(hidden_dims=(16, 32)),

@@ -57,7 +57,13 @@ class RNNConfig:
     dropout: float = 0.1
     sweep: dict[int, RNNHyperparams] = field(
         default_factory=lambda: {
-            20_000: RNNHyperparams(hidden_dim=64, num_layers=1),
+            100: RNNHyperparams(hidden_dim=4),
+            500: RNNHyperparams(hidden_dim=9),
+            1_000: RNNHyperparams(hidden_dim=14),
+            2_500: RNNHyperparams(hidden_dim=23),
+            5_000: RNNHyperparams(hidden_dim=33),
+            10_000: RNNHyperparams(hidden_dim=48),
+            20_000: RNNHyperparams(hidden_dim=69),
         }
     )
 
@@ -174,9 +180,9 @@ class CNNConfig:
     pool_mode: str = "gap"
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
-            1_0: CNNHyperparams(hidden_dims=(1,)),
-            2_5: CNNHyperparams(hidden_dims=(2,)),
-            5_0: CNNHyperparams(hidden_dims=(4,)),
+            10: CNNHyperparams(hidden_dims=(1,)),
+            25: CNNHyperparams(hidden_dims=(2,)),
+            50: CNNHyperparams(hidden_dims=(4,)),
             100: CNNHyperparams(hidden_dims=(2, 2)),
             500: CNNHyperparams(hidden_dims=(4, 4)),
             1000: CNNHyperparams(hidden_dims=(8, 8)),
@@ -217,6 +223,7 @@ class ProjectConfig:
             5_000,
             10_000,
             20_000,
+            30_000,
             50_000,
             100_000,
             150_000,

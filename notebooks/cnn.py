@@ -13,6 +13,7 @@ def _():
     import lightning as L
     import marimo as mo
     import matplotlib.pyplot as plt
+    from sklearn.model_selection import train_test_split
 
     # Improve resolution for Figma poster
     plt.rcParams["figure.dpi"] = 300
@@ -37,14 +38,20 @@ def _():
         sys.path.insert(0, str(repo_root))
 
     from config import config
-    from data_generation.cnn_gen import CNNPattern, generate_cnn_dataset
+    from data_generation.cnn_gen import (
+        CNNPattern,
+        enumerate_configs,
+        generate_cnn_dataset,
+        generate_from_config_pool,
+    )
     from data_generation.gcn_gen import generate_gcn_dataset
     from evaluation.archetype_eval import _build_model as eval_build_model
+    from evaluation.archetype_eval import _get_trainer_callbacks as get_trainer_callback
     from translation.to_cnn import translate_cnn_dataset
+    from translation.to_gcn import translate_gcn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
     from translation.to_rnn import translate_rnn_dataset
     from translation.to_transformer import translate_transformer_dataset
-    from translation.to_gcn import translate_gcn_dataset
 
     return (
         CNNPattern,
@@ -55,8 +62,10 @@ def _():
         PyGDataLoader,
         config,
         delayed,
+        enumerate_configs,
         eval_build_model,
         generate_cnn_dataset,
+        generate_from_config_pool,
         generate_gcn_dataset,
         mo,
         np,
@@ -64,6 +73,7 @@ def _():
         pickle,
         plt,
         torch,
+        train_test_split,
         translate_cnn_dataset,
         translate_gcn_dataset,
         translate_mlp_example_dataset,
@@ -95,7 +105,7 @@ def _(config, generate_cnn_dataset, plt, ui_noise):
                 ax.imshow(imgs[0], cmap=cmap, interpolation="nearest")
             ax.axis("off")
         fig.suptitle(
-            f"{name} in an 8×8 image. Bright areas are the patterns/active pixels.",
+            "",
             y=0.00,
             fontsize=8,
         )
@@ -131,7 +141,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Missing Blocks
@@ -143,7 +153,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern("HV lines – missing blocks", CNNPattern.HV_LINES_MISSING)
@@ -151,7 +161,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Randomized
@@ -163,7 +173,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
@@ -173,7 +183,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Missing & Randomized
@@ -185,7 +195,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
@@ -215,7 +225,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Missing Blocks
@@ -226,7 +236,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
@@ -236,7 +246,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Randomized
@@ -247,7 +257,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
@@ -257,7 +267,7 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
-@app.cell(hide_code=True)
+@app.cell(disabled=True, hide_code=True)
 def _(mo):
     mo.md(r"""
     #### Missing & Randomized
@@ -269,7 +279,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(disabled=True)
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
@@ -303,6 +313,14 @@ def _(CNNPattern, mo, visualize_pattern):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Smiley & Parallel Diagonal
+    """)
+    return
+
+
 @app.cell
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
@@ -317,19 +335,77 @@ def _(CNNPattern, mo, visualize_pattern):
 def _(CNNPattern, mo, visualize_pattern):
     mo.center(
         visualize_pattern(
-            "HV lines – shifts & missing blocks", CNNPattern.CORNER
+            "HV lines – shifts & missing blocks", CNNPattern.PARALLEL_DIAGONAL
         )
     )
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Paper visualisation of figures
+    """)
+    return
+
+
 @app.cell
-def _(CNNPattern, mo, visualize_pattern):
-    mo.center(
-        visualize_pattern(
-            "HV lines – shifts & missing blocks", CNNPattern.PARALLEL_DIAGONAL
-        )
-    )
+def _(CNNPattern, generate_cnn_dataset, plt):
+    def visualize_all_patterns():
+        patterns = [
+            ("Horizontal & Vertical", CNNPattern.HV_LINES),
+            ("Diagonal", CNNPattern.DIAGONAL),
+            ("Parallel Diagonal", CNNPattern.PARALLEL_DIAGONAL),
+        ]
+
+        side = 8
+        fig, axs = plt.subplots(3, 2, figsize=(3, 4.5), gridspec_kw={"wspace": 0.2})
+
+        for ax, label in zip(axs[0], ["Class 0", "Class 1"]):
+            ax.set_title(label, fontsize=8, pad=4)
+
+        for row_idx, (name, pattern) in enumerate(patterns):
+            samples = generate_cnn_dataset(
+                num_samples=10,
+                save_path="data/_viz_tmp.pt",
+                n=8,
+                noise_std=0.15,
+                pattern=pattern,
+                brightness=10.0,
+                seed=9999,
+            )
+
+            for col_idx, cls_id in enumerate([0, 1]):
+                ax = axs[row_idx, col_idx]
+
+                imgs = [
+                    s[0].view(side, side).numpy() for s in samples if s[1] == cls_id
+                ]
+
+                if imgs:
+                    ax.imshow(
+                        imgs[0],
+                        cmap="Blues" if cls_id == 0 else "Oranges",
+                        interpolation="nearest",
+                    )
+
+                ax.axis("off")
+
+            axs[row_idx, 0].text(
+                -0.15,
+                0.5,
+                name,
+                transform=axs[row_idx, 0].transAxes,
+                fontsize=7,
+                rotation=90,
+                va="center",
+                ha="right",
+            )
+
+        plt.tight_layout(pad=0.5)
+        return fig
+
+    visualize_all_patterns()
     return
 
 
@@ -401,9 +477,15 @@ def _(Path, pickle):
 
 
 @app.cell
-def _(eval_build_model, plt):
+def _(plt):
     # Parameter size sweeping is not supported, using fixed ones for now
-    PARAM_TARGETS = {"mlp": 10_000, "transformer": 20_000, "cnn": 1_000, "rnn": 20_000, "gcn": 5_000}
+    PARAM_TARGETS = {
+        "mlp": 10_000,
+        "transformer": 20_000,
+        "cnn": 1_000,
+        "rnn": 20_000,
+        "gcn": 5_000,
+    }
 
     # TODO add gcn when it has some meaningful translation layer
     MODEL_TYPES = ["mlp", "transformer", "cnn", "rnn", "gcn"]
@@ -417,19 +499,22 @@ def _(eval_build_model, plt):
         "gcn": cmap(3),
         "transformer": cmap(4),
     }
-
-    # hijack eval build model to prevent code dup
-    def build_model(model_type: str):
-        return eval_build_model(model_type, "classification", PARAM_TARGETS[model_type], "spatial")
-
-    return MODEL_COLORS, MODEL_TYPES, build_model
+    return MODEL_COLORS, MODEL_TYPES, PARAM_TARGETS
 
 
-@app.cell(hide_code=True)
-def _(DataLoader, L, PyGDataLoader, build_model, pd):
+@app.cell
+def _(DataLoader, L, PyGDataLoader, eval_build_model, pd):
     # Inspired from eval_archetype, but customised
     def train_and_evaluate(
-        train_data, val_data, test_data, model_type, lr, epochs, run_name, seed=42
+        train_data,
+        val_data,
+        test_data,
+        model_type,
+        lr,
+        epochs,
+        run_name,
+        seed=42,
+        target_params=None,
     ):
         L.seed_everything(seed, workers=True)
 
@@ -438,25 +523,30 @@ def _(DataLoader, L, PyGDataLoader, build_model, pd):
         val_loader = LoaderClass(val_data, batch_size=32, shuffle=False)
         test_loader = LoaderClass(test_data, batch_size=32, shuffle=False)
 
-        model = build_model(model_type)
+        model = eval_build_model(
+            model_type, "classification", target_params, "spatial", learning_rate=lr
+        )
 
         logger = L.pytorch.loggers.CSVLogger(save_dir="logs", name=run_name)
 
         callbacks = [
             L.pytorch.callbacks.EarlyStopping(
-                monitor="val_metric", patience=40, mode="max", verbose=False
+                monitor="val_metric",
+                mode="max",
+                patience=25,
+                # min_delta=1e-4,
             ),
-            # Save the best model so we can use those for the benchmarking at the end
             L.pytorch.callbacks.ModelCheckpoint(
-                dirpath=f"checkpoints/{logger.name}",
-                filename="best",
                 monitor="val_metric",
                 mode="max",
                 save_top_k=1,
+                save_last=False,
+                filename="best-{epoch:02d}-{val_metric:.4f}",
             ),
         ]
 
         trainer = L.Trainer(
+            min_epochs=100,
             max_epochs=epochs,
             accelerator="cpu",
             devices=1,
@@ -484,10 +574,9 @@ def _(DataLoader, L, PyGDataLoader, build_model, pd):
     return (train_and_evaluate,)
 
 
-@app.cell(hide_code=True)
+@app.cell
 def _(
-    config,
-    generate_cnn_dataset,
+    generate_from_config_pool,
     translate_cnn_dataset,
     translate_gcn_dataset,
     translate_mlp_example_dataset,
@@ -503,19 +592,23 @@ def _(
     }
 
     def prepare_datasets(
-        pattern, num_samples, noise_std, seed, tag, distraction, line_length
+        pattern,
+        num_samples,
+        noise_std,
+        seed,
+        tag,
+        config_pool,
+        distraction=False,
     ):
-        raw = f"data/cnn_{pattern.name.lower()}_{tag}_ll{line_length}_raw.pt"
+        raw = f"data/cnn_{pattern.name.lower()}_{tag}_raw.pt"
 
-        generate_cnn_dataset(
-            num_samples=num_samples,
-            save_path=raw,
-            n=config.data.input_dim,
-            noise_std=noise_std,
-            pattern=pattern,
-            seed=seed,
+        generate_from_config_pool(
+            config_pool,
+            num_samples,
+            raw,
+            noise_seed=seed,
             distraction=distraction,
-            line_length=line_length,
+            noise_std=noise_std,
         )
 
         return {
@@ -526,9 +619,15 @@ def _(
     return (prepare_datasets,)
 
 
-@app.cell(hide_code=True)
+@app.cell
 def _(MODEL_TYPES, np, pd):
-    _GROUP_KEYS = ["Pattern", "Size", "LR", "Distraction", "Line Length"]
+    _GROUP_KEYS = [
+        "Pattern",
+        "Size",
+        "LR",
+        "Distraction",
+        "Param Target",
+    ]
 
     # Generated with AI
     # Prompt: code + "Got this experiment data. Write code to aggregate results into a data format that can be easily consumed by plotting functions. Group for patterns, sizes, learning rates, distraction or not, and line length (3 and 4)."
@@ -539,19 +638,30 @@ def _(MODEL_TYPES, np, pd):
         keys = [k for k in _GROUP_KEYS if k in df.columns]
         results = []
         for key_tuple, grp in df.groupby(keys):
-            row = dict(zip(keys, key_tuple if isinstance(key_tuple, tuple) else (key_tuple,)))
+            row = dict(
+                zip(keys, key_tuple if isinstance(key_tuple, tuple) else (key_tuple,))
+            )
+
             for model in MODEL_TYPES:
                 m_grp = grp[grp["Model"] == model]
                 val_accs = [h[-1] for h in m_grp["val_acc"].tolist() if h]
                 test_accs = [v for v in m_grp["test_acc"].tolist() if v is not None]
-                v_mean, v_std = (np.mean(val_accs), np.std(val_accs)) if val_accs else (0.0, 0.0)
-                t_mean, t_std = (np.mean(test_accs), np.std(test_accs)) if test_accs else (0.0, 0.0)
+                v_mean, v_std = (
+                    (np.mean(val_accs), np.std(val_accs)) if val_accs else (0.0, 0.0)
+                )
+                t_mean, t_std = (
+                    (np.mean(test_accs), np.std(test_accs)) if test_accs else (0.0, 0.0)
+                )
+                t_min = np.min(test_accs) if test_accs else 0.0
+                t_max = np.max(test_accs) if test_accs else 0.0
                 row[f"{model.upper()} Val Acc"] = f"{v_mean:.2%} ±{v_std:.2%}"
                 row[f"{model.upper()} Test Acc"] = f"{t_mean:.2%} ±{t_std:.2%}"
                 row[f"{model}_mean"] = v_mean
                 row[f"{model}_std"] = v_std
                 row[f"{model}_test_mean"] = t_mean
                 row[f"{model}_test_std"] = t_std
+                row[f"{model}_test_min"] = t_max
+                row[f"{model}_test_max"] = t_min
             results.append(row)
 
         return results
@@ -562,88 +672,118 @@ def _(MODEL_TYPES, np, pd):
 @app.cell
 def _(
     CNNPattern,
-    MODEL_TYPES,
     Parallel,
     delayed,
+    enumerate_configs,
     mo,
+    np,
     prepare_datasets,
     save_experiment,
     torch,
     train_and_evaluate,
+    train_test_split,
 ):
     def run_experiment(
         patterns: list[CNNPattern],
         sweep_sizes: list[int],
         learning_rates: list[float],
         distraction_sweep: list[bool],
-        line_lengths: list[int],
         runs_count: int,
         epochs: int,
         noise: float,
         n_jobs: int,
+        param_sweep_per_model: dict[str, list[int]],
+        model_types: list[str],
         val_size: int = 512,
         save_name: str | None = None,
     ) -> tuple[list[dict], dict]:
         """
-        Experiment function, runs a sweep on various parameters in parallel
-        First generates all datasets so those are ready to go (just easier to do sequentially and didn't take too much time)
-        Then runs all experiments in parallel to sweep on parameters
+        Experiment function, runs a sweep
         """
 
-        # Seq. dataset prep
         for run_idx in range(runs_count):
-            train_seed = 42 + run_idx
+            # From https://numpy.org/doc/2.1/reference/random/generator.html
+            root_random = np.random.SeedSequence(entropy=42 + run_idx)
+            config_seq, train_seq, val_seq, test_seq = root_random.spawn(4)
 
-            # Need to make sure seeds are not duplicated, so large offsets
-            val_seed = 42 + run_idx + 9999
-            test_seed = 42 + run_idx + 99999
+            config_seed = int(config_seq.generate_state(1)[0])
+            train_seed = int(train_seq.generate_state(1)[0])
+            val_seed = int(val_seq.generate_state(1)[0])
+            test_seed = int(test_seq.generate_state(1)[0])
 
             for distraction in distraction_sweep:
                 dist_tag = "distraction" if distraction else "clean"
 
-                for line_length in line_lengths:
-                    for pattern in patterns:
-                        for split_seed, split_tag in [
-                            (val_seed, f"val_{dist_tag}"),
-                            (test_seed, f"test_{dist_tag}"),
-                        ]:
-                            prepare_datasets(
-                                pattern,
-                                val_size,
-                                noise,
-                                seed=split_seed,
-                                tag=split_tag,
-                                distraction=distraction,
-                                line_length=line_length,
-                            )
-                        for size in sweep_sizes:
-                            prepare_datasets(
-                                pattern,
-                                size,
-                                noise,
-                                seed=train_seed,
-                                tag=f"{size}_{dist_tag}",
-                                distraction=distraction,
-                                line_length=line_length,
-                            )
+                for pattern in patterns:
+                    all_cfgs = enumerate_configs(pattern)
+                    all_y = [cfg.y for cfg in all_cfgs]
 
-        # Experiment run, captured by Joblib
-        # Needs to be within one function
+                    # Train 60%, Val 20%, Test 20%
+
+                    # Split train and (val + test)
+                    train_pool, temp_pool = train_test_split(
+                        all_cfgs,
+                        test_size=0.4,
+                        stratify=all_y,
+                        random_state=config_seed,
+                    )
+
+                    # Split test & Val (20/20)
+                    temp_y = [cfg.y for cfg in temp_pool]
+                    val_pool, test_pool = train_test_split(
+                        temp_pool,
+                        test_size=0.5,
+                        stratify=temp_y,
+                        random_state=config_seed,
+                    )
+
+                    for split_seed, split_name, pool in [
+                        (val_seed, f"val_r{run_idx}_{dist_tag}", val_pool),
+                        (test_seed, f"test_r{run_idx}_{dist_tag}", test_pool),
+                    ]:
+                        prepare_datasets(
+                            pattern,
+                            val_size,
+                            noise,
+                            seed=split_seed,
+                            tag=split_name,
+                            config_pool=pool,
+                            distraction=distraction,
+                        )
+
+                    for size in sweep_sizes:
+                        prepare_datasets(
+                            pattern,
+                            size,
+                            noise,
+                            seed=train_seed,
+                            tag=f"train_r{run_idx}_{size}_{dist_tag}",
+                            config_pool=train_pool,
+                            distraction=distraction,
+                        )
+
         def _run_single(
-            pattern_name, size, lr, model_type, run_idx, distraction, line_length
+            pattern_name,
+            size,
+            lr,
+            model_type,
+            run_idx,
+            distraction,
+            param_target,
         ):
             dist_tag = "distraction" if distraction else "clean"
             base = f"data/cnn_{pattern_name.lower()}"
 
-            # Maybe we can optimise this later on, but foor now fine
-            train_path = f"{base}_{size}_{dist_tag}_ll{line_length}_{model_type}.pt"
-            val_path = f"{base}_val_{dist_tag}_ll{line_length}_{model_type}.pt"
-            test_path = f"{base}_test_{dist_tag}_ll{line_length}_{model_type}.pt"
+            # Ugly but woorks for now
+            train_path = f"{base}_train_r{run_idx}_{size}_{dist_tag}_{model_type}.pt"
+            val_path = f"{base}_val_r{run_idx}_{dist_tag}_{model_type}.pt"
+            test_path = f"{base}_test_r{run_idx}_{dist_tag}_{model_type}.pt"
 
             run_name = (
                 f"{model_type}_{pattern_name}_s{size}_lr{lr}"
-                f"_d{distraction}_ll{line_length}_r{run_idx}"
+                f"_d{distraction}_r{run_idx}_p{param_target}"
             )
+
             hist = train_and_evaluate(
                 torch.load(train_path, weights_only=False),
                 torch.load(val_path, weights_only=False),
@@ -653,41 +793,45 @@ def _(
                 epochs,
                 run_name=run_name,
                 seed=42 + run_idx,
+                target_params=param_target,
             )
-            return {
+            result = {
                 "Pattern": pattern_name,
                 "Size": size,
                 "LR": lr,
                 "Model": model_type,
                 "Run": run_idx,
                 "Distraction": distraction,
-                "Line Length": line_length,
                 **hist,
             }
+            if param_sweep_per_model is not None:
+                result["Param Target"] = param_target
+            return result
 
-        # Disclaimer: generative AI was used to set up the parallel structure.
-        # Prompt: sequential code + "How to parallelize this experimental loop
-        # using joblib?" using Claude Sonnet 4.6.
-        # Code below (joblib stuff) was the output, with some manual fixes/modifications to improve readability/functionality
         jobs = [
             delayed(_run_single)(
-                pattern.name, size, lr, model, run_idx, distraction, line_length
+                pattern.name,
+                size,
+                lr,
+                model,
+                run_idx,
+                distraction,
+                param_target,
             )
             for pattern in patterns
             for size in sweep_sizes
             for lr in learning_rates
-            for model in MODEL_TYPES
+            for model in model_types
+            for param_target in param_sweep_per_model[model]
             for run_idx in range(runs_count)
             for distraction in distraction_sweep
-            for line_length in line_lengths
         ]
 
         gen = Parallel(
             n_jobs=n_jobs, prefer="processes", return_as="generator_unordered"
         )(jobs)
-        title = (
-            f"Training: {save_name}" if save_name else "Training runs"
-        )
+
+        title = f"Training: {save_name}" if save_name else "Training runs"
         all_histories = list(
             mo.status.progress_bar(
                 gen,
@@ -702,10 +846,11 @@ def _(
             "sweep_sizes": sweep_sizes,
             "learning_rates": learning_rates,
             "distraction_sweep": distraction_sweep,
-            "line_lengths": line_lengths,
             "runs_count": runs_count,
             "epochs": epochs,
             "noise": noise,
+            "model_types": model_types,
+            "param_sweep_per_model": param_sweep_per_model,
         }
 
         if save_name is not None:
@@ -719,41 +864,48 @@ def _(
 @app.cell
 def _(mo):
     # State for current exp.
-    get_current, set_current = mo.state(
-        {"histories": [], "config": None, "name": None}
-    )
+    get_current, set_current = mo.state({"histories": [], "config": None, "name": None})
     return get_current, set_current
 
 
 @app.cell
-def _(CNNPattern, list_experiments, mo):
+def _(CNNPattern, PARAM_TARGETS, config, list_experiments, mo):
     ui_patterns = mo.ui.multiselect(
         options=[p.name for p in CNNPattern],
         value=[CNNPattern.HV_LINES.name, CNNPattern.DIAGONAL.name],
         label="Patterns to Sweep",
     )
     ui_samples = mo.ui.multiselect(
-        options=["16", "32", "64", "128", "256", "512", "1024", "2048", "4096"],
-        value=["256", "512"],
+        options=[
+            "16",
+            "32",
+            "64",
+            "128",
+            "256",
+            "512",
+            "1024",
+            "2048",
+            "4096",
+            "8192",
+            "16384",
+        ],
+        value=["512", "1024"],
         label="Dataset Sizes (Sweep)",
     )
     ui_distraction = mo.ui.multiselect(
         options=["False", "True"],
-        value=["False", "True"],
+        value=["False"],
         label="Distraction Variants",
-    )
-    ui_line_lengths = mo.ui.multiselect(
-        options=["3", "4"], value=["3"], label="Line Lengths"
     )
     ui_noise = mo.ui.slider(
         start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std)"
     )
     ui_epochs = mo.ui.slider(
-        start=1, stop=200, step=1, value=20, label="Training Epochs"
+        start=1, stop=300, step=5, value=200, label="Training Epochs"
     )
     ui_lr_values = mo.ui.multiselect(
         options=["0.0001", "0.001", "0.01", "0.1"],
-        value=["0.001", "0.01"],
+        value=["0.001"],
         label="Learning Rates to Sweep",
     )
     ui_runs = mo.ui.slider(
@@ -764,7 +916,7 @@ def _(CNNPattern, list_experiments, mo):
     )
     ui_exp_name = mo.ui.text(
         value="adhoc",
-        label="Experiment name (saved as data/experiment_<name>.pkl)",
+        label="Experiment name",
     )
     ui_run = mo.ui.run_button(label="Run Experiment")
     ui_load = mo.ui.dropdown(
@@ -773,19 +925,59 @@ def _(CNNPattern, list_experiments, mo):
         label="Show saved experiment",
     )
 
+    def _param_opts(sweep):
+        return [str(k) for k in sorted(sweep.keys())]
+
+    ui_param_mlp = mo.ui.multiselect(
+        options=_param_opts(config.mlp.sweep),
+        value=[str(PARAM_TARGETS["mlp"])],
+        label="MLP",
+    )
+    ui_param_cnn = mo.ui.multiselect(
+        options=_param_opts(config.cnn.sweep),
+        value=[str(PARAM_TARGETS["cnn"])],
+        label="CNN",
+    )
+    ui_param_rnn = mo.ui.multiselect(
+        options=_param_opts(config.rnn.sweep),
+        value=[str(PARAM_TARGETS["rnn"])],
+        label="RNN",
+    )
+    ui_param_gcn = mo.ui.multiselect(
+        options=_param_opts(config.gcn.sweep),
+        value=[str(PARAM_TARGETS["gcn"])],
+        label="GCN",
+    )
+    ui_param_transformer = mo.ui.multiselect(
+        options=_param_opts(config.transformer.sweep),
+        value=[str(PARAM_TARGETS["transformer"])],
+        label="Transformer",
+    )
+
     mo.vstack(
         [
             mo.md("### Global Settings for the experiment"),
             ui_patterns,
             ui_samples,
             ui_distraction,
-            ui_line_lengths,
             ui_noise,
             ui_epochs,
             ui_lr_values,
             ui_runs,
             ui_n_jobs,
             ui_exp_name,
+            mo.md(
+                "#### Param targets per model (select multiple for HP sweep, empty = skip)"
+            ),
+            mo.hstack(
+                [
+                    ui_param_mlp,
+                    ui_param_cnn,
+                    ui_param_rnn,
+                    ui_param_gcn,
+                    ui_param_transformer,
+                ]
+            ),
             ui_run,
             mo.md("---"),
             ui_load,
@@ -795,16 +987,57 @@ def _(CNNPattern, list_experiments, mo):
         ui_distraction,
         ui_epochs,
         ui_exp_name,
-        ui_line_lengths,
         ui_load,
         ui_lr_values,
         ui_n_jobs,
         ui_noise,
+        ui_param_cnn,
+        ui_param_gcn,
+        ui_param_mlp,
+        ui_param_rnn,
+        ui_param_transformer,
         ui_patterns,
         ui_run,
         ui_runs,
         ui_samples,
     )
+
+
+@app.cell
+def _(CNNPattern, enumerate_configs, mo, pd, ui_patterns):
+    _rows = []
+    for _pname in ui_patterns.value:
+        _pat = CNNPattern[_pname]
+        _cfgs = enumerate_configs(_pat)
+        _c0 = sum(1 for cfg in _cfgs if cfg.y == 0)
+        _c1 = sum(1 for cfg in _cfgs if cfg.y == 1)
+        _n_train = int(_c0 * 0.6)
+        _n_val = (_c0 - _n_train) // 2
+        _n_test = _c0 - _n_train - _n_val
+        _rows.append(
+            {
+                "Pattern": _pat.type,
+                "Total": len(_cfgs),
+                "Cls 0": _c0,
+                "Cls 1": _c1,
+                "Train/cls": _n_train,
+                "Val/cls": _n_val,
+                "Test/cls": _n_test,
+                "Train": _n_train * 2,
+                "Val": _n_val * 2,
+                "Test": _n_test * 2,
+            }
+        )
+    mo.vstack(
+        [
+            mo.md("#### Config pool sizes (60/20/20 split per class)"),
+            mo.ui.table(
+                pd.DataFrame(_rows).to_dict("records") if _rows else [],
+                selection=None,
+            ),
+        ]
+    )
+    return
 
 
 @app.cell
@@ -816,10 +1049,14 @@ def _(
     ui_distraction,
     ui_epochs,
     ui_exp_name,
-    ui_line_lengths,
     ui_lr_values,
     ui_n_jobs,
     ui_noise,
+    ui_param_cnn,
+    ui_param_gcn,
+    ui_param_mlp,
+    ui_param_rnn,
+    ui_param_transformer,
     ui_patterns,
     ui_run,
     ui_runs,
@@ -829,21 +1066,39 @@ def _(
     mo.stop(not ui_patterns.value, mo.md("Please select at least one pattern."))
     mo.stop(not ui_samples.value, mo.md("Please select at least one dataset size."))
     mo.stop(not ui_lr_values.value, mo.md("Please select at least one learning rate."))
-    mo.stop(not ui_distraction.value, mo.md("Please select at least one distraction variant."))
-    mo.stop(not ui_line_lengths.value, mo.md("Please select at least one line length."))
+    mo.stop(
+        not ui_distraction.value,
+        mo.md("Please select at least one distraction variant."),
+    )
     mo.stop(not ui_exp_name.value.strip(), mo.md("Please provide an experiment name."))
 
+    _param_sweep = {
+        m: [int(v) for v in ui.value]
+        for m, ui in [
+            ("mlp", ui_param_mlp),
+            ("cnn", ui_param_cnn),
+            ("rnn", ui_param_rnn),
+            ("gcn", ui_param_gcn),
+            ("transformer", ui_param_transformer),
+        ]
+        if ui.value
+    }
+    mo.stop(
+        not _param_sweep,
+        mo.md("Please select at least one param target for at least one model."),
+    )
     _hist, _cfg = run_experiment(
         patterns=[CNNPattern[name] for name in ui_patterns.value],
         sweep_sizes=[int(s) for s in ui_samples.value],
         learning_rates=[float(lr) for lr in ui_lr_values.value],
         distraction_sweep=[v == "True" for v in ui_distraction.value],
-        line_lengths=[int(ll) for ll in ui_line_lengths.value],
         runs_count=ui_runs.value,
         epochs=ui_epochs.value,
         noise=ui_noise.value,
         n_jobs=ui_n_jobs.value,
         save_name=ui_exp_name.value,
+        model_types=list(_param_sweep.keys()),
+        param_sweep_per_model=_param_sweep,
     )
     set_current({"histories": _hist, "config": _cfg, "name": ui_exp_name.value})
     return
@@ -867,18 +1122,24 @@ def _(aggregate_results, get_current, load_experiment, ui_load):
 
 
 @app.cell
-def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
+def _(
+    CNNPattern,
+    MODEL_COLORS,
+    MODEL_TYPES,
+    config,
+    eval_build_model,
+    np,
+    pd,
+    plt,
+):
     # Disclaimer: generative AI was used to generate the plotting  code
     # Prompt: aggregate results function + "Want to plot the history of the first run and a bar plot of the best runs and the gap between the CNN and the best performing alternative model. Keep the code simple"
     def _variant_cols(df):
-        return [k for k in ["Pattern", "Size", "Distraction", "Line Length"] if k in df.columns]
+        return [k for k in ["Pattern", "Size", "Distraction"] if k in df.columns]
 
     def variant_label(row):
         dist = "dist" if row["Distraction"] else "clean"
-        label = f"{row['Pattern']} – {row['Size']} – {dist}"
-        if "Line Length" in row.index:
-            label = f"{label} – ll{int(row['Line Length'])}"
-        return label
+        return f"{row['Pattern']} – {row['Size']} – {dist}"
 
     def _filter_runs(histories, **kwargs):
         return [h for h in histories if all(h.get(k) == v for k, v in kwargs.items())]
@@ -895,10 +1156,10 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
             "Size": int(parts["size"]),
             "LR": float(parts["lr"]),
             "Distraction": parts["distraction"] == "True",
-            "Run": 0,
+            "Run": int(parts["run"]),
         }
-        if "ll" in parts:
-            filt["Line Length"] = int(parts["ll"])
+        if "param" in parts and parts["param"] != "default":
+            filt["Param Target"] = int(parts["param"])
 
         runs = {h["Model"]: h for h in _filter_runs(histories, **filt)}
         if not runs:
@@ -941,15 +1202,23 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                 subset = subset[subset[c] == v[c]]
             yield variant_label(v), v, subset
 
-    def plot_bars(results, selected_variants=None, title=None):
+    def plot_bars(results, selected_variants=None):
         if not results:
             return None
         df = pd.DataFrame(results)
         rows = []
-        for label, _, subset in _best_per_variant(df):
+
+        for label, variant_row, subset in _best_per_variant(df):
             if selected_variants and label not in selected_variants:
                 continue
-            entry = {"label": label}
+
+            entry = {
+                "label": label,
+                "size": variant_row.get("Size", ""),
+                "distraction": variant_row["Distraction"],
+                "pattern": variant_row.get("Pattern", ""),
+            }
+
             for m in MODEL_TYPES:
                 col = f"{m}_test_mean"
                 if col in subset and subset[col].notna().any():
@@ -957,19 +1226,25 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                     entry[m] = (best[col], best[f"{m}_test_std"])
                 else:
                     entry[m] = (0.0, 0.0)
+
             rows.append(entry)
         if not rows:
             return None
 
-        labels = [r["label"] for r in rows]
+        labels = [
+            f"{r['pattern']}\nSize: {r['size']}{' (with distraction)' if r['distraction'] else ''}"
+            for r in rows
+        ]
+
         x = np.arange(len(labels))
         width = 0.8 / len(MODEL_TYPES)
-        fig, ax = plt.subplots(figsize=(max(4.5, len(labels) * 1.4), 5))
+        fig, ax = plt.subplots(figsize=(max(6, len(labels) * 1.8), 5))
 
         for i, m in enumerate(MODEL_TYPES):
             offset = (i - len(MODEL_TYPES) / 2 + 0.5) * width
             means = [r[m][0] for r in rows]
             stds = [r[m][1] for r in rows]
+
             bars = ax.bar(
                 x + offset,
                 means,
@@ -981,6 +1256,7 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                 edgecolor="white",
                 linewidth=0.5,
             )
+
             for rect, acc in zip(bars, means):
                 ax.text(
                     rect.get_x() + rect.get_width() / 2,
@@ -988,18 +1264,19 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
                     f"{acc:.0%}",
                     ha="center",
                     va="bottom",
-                    fontsize=7,
+                    fontsize=8,
                     color="#333",
                 )
 
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=9)
-        ax.set_ylabel("Best Mean Test Acc. ± Std")
-        ax.set_ylim(0, 1.15)
-        ax.set_title(title or "Best test accuracy per dataset variant (with std)")
-        ax.legend(title="Model")
+        ax.set_xticklabels(labels, fontsize=10)
+        ax.set_ylabel("Test Accuracy", fontsize=11, labelpad=8)
+
+        ax.set_ylim(0, 1.05)
+        ax.legend(title="Model", frameon=True)
         ax.grid(axis="y", color="lightgray", linewidth=0.5)
         ax.spines[["top", "right"]].set_visible(False)
+
         plt.tight_layout()
         return fig
 
@@ -1025,7 +1302,11 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
             row = subset.iloc[0]
             label = variant_label(row).replace(" – ", "\n")
             plot_data.append(
-                {"label": label, "gap": cnn_mean - best_alt_mean, "alt": best_alt_name.upper()}
+                {
+                    "label": label,
+                    "gap": cnn_mean - best_alt_mean,
+                    "alt": best_alt_name.upper(),
+                }
             )
 
         plot_data = sorted(plot_data, key=lambda d: d["gap"], reverse=True)[:top_n]
@@ -1067,26 +1348,151 @@ def _(MODEL_COLORS, MODEL_TYPES, np, pd, plt):
         plt.tight_layout()
         return fig
 
-    return plot_bars, plot_gap, plot_history, variant_label
+    def _fmt_num(n):
+        if n >= 1_000_000:
+            return f"{n / 1_000_000:.1f}M"
+        return f"{n / 1_000:.1f}K" if n >= 1_000 else str(int(n))
+
+    def plot_hp_curves(results, model, selected_variants=None):
+        """One figure per model: architecture x-axis, accuracy y-axis, one line per dataset."""
+        if not results:
+            return None
+        df = pd.DataFrame(results)
+        if f"{model}_test_mean" not in df.columns or "Param Target" not in df.columns:
+            return None
+
+        # Only keep param targets that have at least one real score for this model
+        all_pts = sorted(df["Param Target"].unique())
+        param_targets = [
+            pt
+            for pt in all_pts
+            if df[df["Param Target"] == pt][f"{model}_test_mean"].gt(0).any()
+        ]
+        if not param_targets:
+            return None
+
+        variant_cols = _variant_cols(df)
+        variant_rows = df[variant_cols].drop_duplicates()
+        variant_items = [(variant_label(r), r) for _, r in variant_rows.iterrows()]
+        if selected_variants:
+            variant_items = [
+                (lbl, r) for lbl, r in variant_items if lbl in selected_variants
+            ]
+        if not variant_items:
+            return None
+
+        # Build x-axis tick labels: hidden dims + params + FLOPs
+        from lightning.pytorch.utilities.model_summary import ModelSummary
+
+        sweep = getattr(config, model).sweep
+        tick_labels = []
+        for pt in param_targets:
+            hp = sweep.get(int(pt))
+            if hp is None:
+                tick_labels.append(_fmt_num(int(pt)))
+                continue
+            if model == "cnn":
+                dims = hp.hidden_dims
+                hidden_str = (
+                    str(dims[0]) if len(dims) == 1 else ", ".join(str(d) for d in dims)
+                )
+            elif hasattr(hp, "hidden_dims"):
+                hidden_str = str(list(hp.hidden_dims))
+            elif hasattr(hp, "hidden_dim"):
+                hidden_str = str(hp.hidden_dim)
+            else:
+                hidden_str = str(hp.d_model)
+
+            summary = ModelSummary(
+                eval_build_model(model, "classification", pt, "spatial")
+            )
+            params_str = _fmt_num(summary.trainable_parameters)
+            flops_str = _fmt_num(summary.total_flops)
+            tick_labels.append(f"{hidden_str}\n{params_str} params\n{flops_str} FLOPs")
+
+        x_pos = list(range(len(param_targets)))
+        colors = plt.colormaps["tab10"]
+        fig, ax = plt.subplots(figsize=(max(5, len(param_targets) * 1.5), 5))
+
+        for i, (lbl, v_row) in enumerate(variant_items):
+            subset = df.copy()
+            for c in variant_cols:
+                subset = subset[subset[c] == v_row[c]]
+
+            ys, mins, maxs = [], [], []
+            for pt in param_targets:
+                sub = subset[subset["Param Target"] == pt]
+                if sub.empty or sub[f"{model}_test_mean"].isna().all():
+                    ys.append(np.nan)
+                    mins.append(np.nan)
+                    maxs.append(np.nan)
+                else:
+                    best_idx = sub[f"{model}_test_mean"].idxmax()
+                    ys.append(sub.loc[best_idx, f"{model}_test_mean"])
+                    mins.append(sub.loc[best_idx, f"{model}_test_min"])
+                    maxs.append(sub.loc[best_idx, f"{model}_test_max"])
+
+            xs = np.array(x_pos, dtype=float)
+            ys = np.array(ys)
+            mins = np.array(mins)
+            maxs = np.array(maxs)
+            color = colors(i % 10)
+
+            # Legend: pattern display name + size only
+            pat_display = (
+                CNNPattern[v_row["Pattern"]].type if "Pattern" in v_row.index else ""
+            )
+            size_str = str(int(v_row["Size"])) if "Size" in v_row.index else ""
+            legend_lbl = (
+                f"{pat_display} of size {size_str}" if size_str else pat_display
+            )
+
+            ax.plot(xs, ys, marker="o", color=color, label=legend_lbl)
+            ax.fill_between(xs, mins, maxs, alpha=0.15, color=color)
+
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(tick_labels, fontsize=7, linespacing=1.5)
+        ax.set_xlabel("Architecture")
+        ax.set_ylabel("Test Accuracy")
+        ax.set_title(f"{model.upper()} — param sweep", fontsize=11)
+        ax.set_ylim(0, 1.05)
+        ax.legend(title="Dataset", fontsize=8, loc="lower right")
+        ax.grid(axis="y", color="lightgray", linewidth=0.5)
+        ax.spines[["top", "right"]].set_visible(False)
+        plt.tight_layout()
+
+        return fig
+
+    return plot_bars, plot_gap, plot_history, plot_hp_curves, variant_label
 
 
 @app.cell
-def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
-    def display_experiment(histories, results, run_config, name=None, selected_variants=None):
+def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
+    def display_experiment(
+        histories, results, run_config, name=None, selected_variants=None
+    ):
         """Build a standard results display block (bars, gap, table, config)."""
         if not histories:
             return mo.md("_No experiment loaded, run one above or pick a saved file._")
 
         df = pd.DataFrame(results)
-        cols = [c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in df.columns]
-        variant_labels = [variant_label(r) for _, r in df[cols].drop_duplicates().iterrows()]
+        cols = [c for c in ["Pattern", "Size", "Distraction"] if c in df.columns]
+        variant_labels = [
+            variant_label(r) for _, r in df[cols].drop_duplicates().iterrows()
+        ]
 
-        title = f"Test accuracy — {name}" if name else "Test accuracy"
-        fig_bars = plot_bars(results, selected_variants if selected_variants is not None else variant_labels, title=title)
+        fig_bars = plot_bars(
+            results,
+            selected_variants if selected_variants is not None else variant_labels,
+        )
         fig_gap = plot_gap(results)
 
         display_rows = [
-            {k: v for k, v in r.items() if not (k.endswith("_mean") or k.endswith("_std"))}
+            {
+                k: v
+                for k, v in r.items()
+                if not (k.endswith("_mean") or k.endswith("_std"))
+            }
             for r in results
         ]
 
@@ -1110,12 +1516,24 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
                     )
 
         header = mo.md(f"### Results — `{name}`") if name else mo.md("### Results")
+
+        hp_blocks = []
+        if results and "Param Target" in pd.DataFrame(results).columns:
+            hp_blocks.append(mo.md("#### Param sweep — accuracy vs model size"))
+            _run_models = {h["Model"] for h in histories}
+            swept_models = [m for m in MODEL_TYPES if m in _run_models]
+            for m in swept_models:
+                fig_hp = plot_hp_curves(results, m, selected_variants=selected_variants)
+                if fig_hp is not None:
+                    hp_blocks.append(fig_hp)
+
         return mo.vstack(
             [
                 header,
                 fig_bars or mo.md("_No bar plot._"),
                 mo.md("#### Gap between CNN and best performing alternative"),
                 fig_gap or mo.md("_No gap plot._"),
+                *hp_blocks,
                 mo.md("#### Detailed results"),
                 mo.ui.table(display_rows, selection=None),
                 mo.md("#### Best learning rate per Model & Pattern"),
@@ -1131,9 +1549,17 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, variant_label):
 @app.cell
 def _(mo, pd, results, variant_label):
     _df = pd.DataFrame(results) if results else pd.DataFrame()
-    _cols = [c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in _df.columns]
-    _labels = [variant_label(r) for _, r in _df[_cols].drop_duplicates().iterrows()] if not _df.empty else []
-    ui_bar_filter = mo.ui.multiselect(options=_labels, value=_labels, label="Bar chart variants")
+    _cols = [
+        c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in _df.columns
+    ]
+    _labels = (
+        [variant_label(r) for _, r in _df[_cols].drop_duplicates().iterrows()]
+        if not _df.empty
+        else []
+    )
+    ui_bar_filter = mo.ui.multiselect(
+        options=_labels, value=_labels, label="Bar chart variants"
+    )
     ui_bar_filter
     return (ui_bar_filter,)
 
@@ -1147,7 +1573,13 @@ def _(
     run_config,
     ui_bar_filter,
 ):
-    display_experiment(histories, results, run_config, name=active_name, selected_variants=ui_bar_filter.value)
+    display_experiment(
+        histories,
+        results,
+        run_config,
+        name=active_name,
+        selected_variants=ui_bar_filter.value,
+    )
     return
 
 
@@ -1159,8 +1591,9 @@ def _(histories, mo):
         _options = sorted(
             {
                 (
-                    f"{h['Pattern']} | size={h['Size']} | lr={h['LR']} "
-                    f"| distraction={h['Distraction']} | ll={h.get('Line Length', 3)}"
+                    f"{h['Pattern']} | size={h['Size']} "
+                    f"| distraction={h['Distraction']} | lr={h['LR']} "
+                    f"| param={h.get('Param Target', 'default')} | run={h['Run']}"
                 )
                 for h in histories
             }
@@ -1168,7 +1601,7 @@ def _(histories, mo):
         ui_history_select = mo.ui.dropdown(
             options=_options,
             value=_options[-1] if _options else None,
-            label="Inspect training curves (Run 0)",
+            label="Inspect training curves",
         )
     ui_history_select
     return (ui_history_select,)
@@ -1182,232 +1615,6 @@ def _(histories, mo, plot_history, ui_history_select):
         _fig = plot_history(histories, ui_history_select.value)
         _block = _fig if _fig else mo.md("_No matching runs._")
     _block
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    ---
-
-    ## Defined Experiments
-    To keep things clear/repeatable, experiments that support conclusions are listed here.
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(aggregate_results, load_experiment, run_experiment):
-    def run_or_load(name, params, run_button_value):
-        if run_button_value:
-            hist, cfg = run_experiment(**params, save_name=name)
-        else:
-            hist, cfg = load_experiment(name)
-        hist = hist or []
-        return hist, aggregate_results(hist), cfg
-
-    return (run_or_load,)
-
-
-@app.cell
-def _(CNNPattern, mo):
-    HV_DIAG_NAME = "hv_vs_diagonal"
-    HV_DIAG_PARAMS = dict(
-        patterns=[
-            CNNPattern.HV_LINES,
-            CNNPattern.DIAGONAL,
-            CNNPattern.HV_LINES_MISSING,
-            CNNPattern.DIAGONAL_MISSING,
-        ],
-        sweep_sizes=[128, 256, 512, 1024, 2048],
-        learning_rates=[1e-3, 1e-2],
-        distraction_sweep=[False, True],
-        line_lengths=[3, 4],
-        runs_count=3,
-        epochs=200,
-        noise=0.15,
-        n_jobs=6,
-    )
-    ui_hv_diag_run = mo.ui.run_button(label=f"Run '{HV_DIAG_NAME}' experiment")
-    return HV_DIAG_NAME, HV_DIAG_PARAMS, ui_hv_diag_run
-
-
-@app.cell
-def _(
-    HV_DIAG_NAME,
-    HV_DIAG_PARAMS,
-    display_experiment,
-    mo,
-    run_or_load,
-    ui_hv_diag_run,
-):
-    _hist, _results, _cfg = run_or_load(
-        HV_DIAG_NAME, HV_DIAG_PARAMS, ui_hv_diag_run.value
-    )
-    mo.vstack(
-        [
-            mo.md("## Midterm: HV vs Diagonal lines & Line Length 3 vs 4"),
-            mo.md(
-                """
-                Used to measure whether the diagonal variant is effective at increasing the accuracy gap between the models.
-
-                Used to measure the effect of increasing the locations per class (more for ll=3 than ll=4).
-                """
-            ),
-            mo.md(
-                """
-                ### Conclusion
-                With ll of 4, the diagonal variant allows RNNs to perform well (see size 512, clean). But, reducing it to a line length of 3, causes the RNN to go back to the random guessing baseline. This is likely due to the higher variety of locations with a smaller line length (25 vs 36 per class (up or down)) and the weaker signal (3 active blocks vs 4).
-
-                It shows that Transformers can grasp the HV lines pattern way better than the diagonal one (due to the signal of subsequent blocks, easy to learn). Eventhough the HV pattern has more variation between locations, the signal of subsequent blocks is easier to learn.
-                """
-            ),
-            ui_hv_diag_run,
-            display_experiment(_hist, _results, _cfg, name=HV_DIAG_NAME),
-        ]
-    )
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    ## Transformation from RNN
-    Convert a feature vector with 64 time points to a grid to leverage the inductive bias of CNNs. Two methods described in literature.
-
-    ### Transforming with GAFs & MTFs (Wang 2015)
-    Combine those two into two channels for the CNN.
-    In the paper, combined with a Tiled CNN.
-
-    ### Transforming with Recurrence Plots (Hatami 2017)
-    Singular channel of a Recurrence Plot with a deep CNN. Superior performance for some problems.
-
-    ### Library with methods
-    PyTS already provides all methods.
-
-    https://pyts.readthedocs.io/en/stable/modules/image.html
-    """)
-    return
-
-
-@app.cell
-def _(np):
-    from pyts.image import GramianAngularField, MarkovTransitionField, RecurrencePlot
-
-    from data_generation.rnn_gen import generate_rnn_dataset
-
-    dataset = generate_rnn_dataset(num_samples=1, save_path="data/rnn_test_raw.pt")
-    threshold = 5.0
-
-    X_raw = np.array([item[0] for item in dataset])
-
-    gaf = GramianAngularField()
-    X_gaf = gaf.fit_transform(X_raw)
-
-    mtf = MarkovTransitionField(n_bins=8)
-    X_mtf = mtf.fit_transform(X_raw)
-
-    rp = RecurrencePlot()
-    X_rp = rp.fit_transform(X_raw)
-    return X_gaf, X_mtf, X_rp, generate_rnn_dataset
-
-
-@app.cell
-def _(X_gaf, X_mtf, X_rp, mo, plt):
-
-    fig, axes = plt.subplots(1, 3, figsize=(12, 5))
-
-    axes[0].imshow(X_gaf[0], cmap="viridis", origin="lower")
-    axes[0].set_title("GAF")
-
-    axes[1].imshow(X_mtf[0], cmap="viridis", origin="lower")
-    axes[1].set_title("MTF")
-
-    axes[2].imshow(X_rp[0], cmap="viridis", origin="lower")
-    axes[2].set_title("RP")
-
-    mo.center(fig)
-    return
-
-
-@app.cell
-def _(generate_rnn_dataset):
-    _ = generate_rnn_dataset(num_samples=10, save_path="data/rnn_test_raw.pt")
-    return
-
-
-@app.cell(disabled=True)
-def _(mo, plt, translate_cnn_dataset):
-    def gafPlot():
-        rnn_dataset_translated = translate_cnn_dataset(
-            "data/rnn_test_raw.pt", "data/rnn_converted_hatami.pt", seqMode="hatami"
-        )
-
-        class_0, class_1 = [], []
-        for x, y in rnn_dataset_translated:
-            if y == 0:
-                class_0.append(x)
-            else:
-                class_1.append(x)
-
-        _fig, _axes_gaf = plt.subplots(1, 2, figsize=(12, 12))
-
-        _axes_gaf[0].imshow(class_0[0].squeeze(), cmap="viridis", origin="lower")
-        _axes_gaf[0].set_title("GAF of Class 0")
-
-        _axes_gaf[1].imshow(class_1[0].squeeze(), cmap="viridis", origin="lower")
-        _axes_gaf[1].set_title("GAF of Class 1")
-
-        return [
-            mo.md(
-                "## Examples of RPs generated by the translation layer, using the Wang mode"
-            ),
-            _fig,
-        ]
-
-    mo.vstack(gafPlot())
-    return
-
-
-@app.cell(disabled=True)
-def _(mo, plt, translate_cnn_dataset):
-    def wangPlot():
-        rnn_dataset_translated = translate_cnn_dataset(
-            "data/rnn_test_raw.pt", "data/rnn_converted_wang.pt", seqMode="wang"
-        )
-
-        class_0, class_1 = [], []
-        for x, y in rnn_dataset_translated:
-            if y == 0:
-                class_0.append(x)
-            else:
-                class_1.append(x)
-
-        _fig, _axes_mtf = plt.subplots(1, 2, figsize=(12, 12))
-
-        _axes_mtf[0].imshow(class_0[0][1], cmap="viridis", origin="lower")
-        _axes_mtf[0].set_title("MTF of Class 0")
-
-        _axes_mtf[1].imshow(class_1[0][1], cmap="viridis", origin="lower")
-        _axes_mtf[1].set_title("MTF of Class 1")
-
-        _fig_2, _axes_gaf = plt.subplots(1, 2, figsize=(12, 12))
-
-        _axes_gaf[0].imshow(class_0[0][0], cmap="viridis", origin="lower")
-        _axes_gaf[0].set_title("GAF of Class 0")
-
-        _axes_gaf[1].imshow(class_1[0][0], cmap="viridis", origin="lower")
-        _axes_gaf[1].set_title("GAF of Class 1")
-
-        return [
-            mo.md(
-                "## Examples of MTFs & GAFs generated by the translation layer, using the Hatami mode"
-            ),
-            _fig,
-            _fig_2,
-        ]
-
-    mo.vstack(wangPlot())
     return
 
 
@@ -1427,14 +1634,17 @@ def _(mo):
 @app.cell
 def _(generate_gcn_dataset, mo, plt, torch):
     import networkx as _nx
+
     from translation.to_cnn import graph_grid_layout
 
-    GRID_SIZE=16
+    GRID_SIZE = 16
 
-    _samples = generate_gcn_dataset(size=20, save_path="data/gpgl_debug_raw.pt", seed=42)
+    _samples = generate_gcn_dataset(
+        size=20, save_path="data/gpgl_debug_raw.pt", seed=42
+    )
 
     def unpack_graph(flat_vec):
-        n = 8 # number of nodes
+        n = 8  # number of nodes
         m = flat_vec.view(n, n)
         feats = torch.diag(m)
         adj = m - torch.diag(feats)
@@ -1477,7 +1687,10 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 networkx_graph = debug_info["graph"]
 
                 nx_pos = {
-                    node_index: (continuous_positions[node_index, 0], continuous_positions[node_index, 1])
+                    node_index: (
+                        continuous_positions[node_index, 0],
+                        continuous_positions[node_index, 1],
+                    )
                     for node_index in range(8)
                 }
                 _nx.draw(
@@ -1490,7 +1703,11 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 )
                 axes[row, 0].set_title(f"{class_label} — {layout_mode}")
 
-                axes[row, 1].scatter(continuous_positions[:, 0], continuous_positions[:, 1], c=node_features)
+                axes[row, 1].scatter(
+                    continuous_positions[:, 0],
+                    continuous_positions[:, 1],
+                    c=node_features,
+                )
 
                 for node_index, (x, y) in enumerate(continuous_positions):
                     axes[row, 1].annotate(node_labels[node_index], (x, y))
@@ -1499,14 +1716,19 @@ def _(generate_gcn_dataset, mo, plt, torch):
                 axes[row, 1].set_title(f"{class_label} ({layout_mode}): continuous")
 
                 axes[row, 2].scatter(
-                    grid_positions[:, 0], grid_positions[:, 1],
-                    c=node_features, marker="s",
+                    grid_positions[:, 0],
+                    grid_positions[:, 1],
+                    c=node_features,
+                    marker="s",
                 )
 
                 for node_index, (x, y) in enumerate(grid_positions):
                     axes[row, 2].annotate(
-                        node_labels[node_index], (x, y),
-                        color="white", ha="center", va="center",
+                        node_labels[node_index],
+                        (x, y),
+                        color="white",
+                        ha="center",
+                        va="center",
                     )
 
                 axes[row, 2].set_xlim(0, GRID_SIZE)
@@ -1537,7 +1759,9 @@ def _(mo):
 
 @app.cell
 def _(generate_gcn_dataset, graph_grid_layout, mo, unpack_graph):
-    _samples = generate_gcn_dataset(size=512, save_path="data/gpgl_debug_raw.pt", seed=13)
+    _samples = generate_gcn_dataset(
+        size=512, save_path="data/gpgl_debug_raw.pt", seed=13
+    )
 
     def vertexLossStats():
         total_nodes = 0
@@ -1557,10 +1781,7 @@ def _(generate_gcn_dataset, graph_grid_layout, mo, unpack_graph):
             total_nodes += 8
             lost_nodes += 8 - len(unique)
 
-
-        return mo.md(
-            f"Lost nodes: **{lost_nodes}** over **512** graphs"
-        )
+        return mo.md(f"Lost nodes: **{lost_nodes}** over **512** graphs")
 
     vertexLossStats()
     return
@@ -1599,7 +1820,9 @@ def _(
         for mode in _GRAPH_MODES:
             translate_cnn_dataset(raw, f"data/gcn_{tag}_{mode}.pt", graphMode=mode)
 
-    def run_graph_experiment(sweep_sizes, learning_rates, runs_count, epochs, n_jobs, save_name=None):
+    def run_graph_experiment(
+        sweep_sizes, learning_rates, runs_count, epochs, n_jobs, save_name=None
+    ):
         val_size = 512
         for run_idx in range(runs_count):
             _prep_gcn(val_size, 10000 + run_idx, f"val_{run_idx}")
@@ -1609,10 +1832,14 @@ def _(
 
         def _run(size, lr, mode, run_idx):
             hist = train_and_evaluate(
-                torch.load(f"data/gcn_train_{size}_{run_idx}_{mode}.pt", weights_only=False),
+                torch.load(
+                    f"data/gcn_train_{size}_{run_idx}_{mode}.pt", weights_only=False
+                ),
                 torch.load(f"data/gcn_val_{run_idx}_{mode}.pt", weights_only=False),
                 torch.load(f"data/gcn_test_{run_idx}_{mode}.pt", weights_only=False),
-                "cnn", lr, epochs,
+                "cnn",
+                lr,
+                epochs,
                 run_name=f"graph_{mode}_s{size}_lr{lr}_r{run_idx}",
                 seed=42 + run_idx,
             )
@@ -1625,12 +1852,21 @@ def _(
             for mode in _GRAPH_MODES
             for run_idx in range(runs_count)
         ]
-        gen = Parallel(n_jobs=n_jobs, prefer="processes", return_as="generator_unordered")(jobs)
+        gen = Parallel(
+            n_jobs=n_jobs, prefer="processes", return_as="generator_unordered"
+        )(jobs)
         all_histories = list(
-            mo.status.progress_bar(gen, total=len(jobs), title="Graph translation comparison")
+            mo.status.progress_bar(
+                gen, total=len(jobs), title="Graph translation comparison"
+            )
         )
 
-        cfg = {"sweep_sizes": sweep_sizes, "learning_rates": learning_rates, "runs_count": runs_count, "epochs": epochs}
+        cfg = {
+            "sweep_sizes": sweep_sizes,
+            "learning_rates": learning_rates,
+            "runs_count": runs_count,
+            "epochs": epochs,
+        }
         if save_name:
             save_experiment(save_name, all_histories, cfg)
         return all_histories, cfg
@@ -1698,7 +1934,9 @@ def _(
                 sub = df[(df["GraphMode"] == mode) & (df["Size"] == size)]
                 best_lr = sub.groupby("LR")["test_acc"].mean().idxmax()
                 accs = sub[sub["LR"] == best_lr]["test_acc"]
-                rows.append({"Mode": mode, "Size": size, "Mean": accs.mean(), "Std": accs.std()})
+                rows.append(
+                    {"Mode": mode, "Size": size, "Mean": accs.mean(), "Std": accs.std()}
+                )
         rdf = pd.DataFrame(rows)
 
         colors = [MODEL_COLORS["cnn"], MODEL_COLORS["mlp"], MODEL_COLORS["rnn"]]
@@ -1708,8 +1946,13 @@ def _(
         for i, mode in enumerate(modes):
             mdf = rdf[rdf["Mode"] == mode].sort_values("Size")
             ax.bar(
-                x + (i - 1) * width, mdf["Mean"], width,
-                yerr=mdf["Std"], capsize=4, label=mode, color=colors[i],
+                x + (i - 1) * width,
+                mdf["Mean"],
+                width,
+                yerr=mdf["Std"],
+                capsize=4,
+                label=mode,
+                color=colors[i],
             )
         ax.set_xticks(x)
         ax.set_xticklabels(sizes)
@@ -1723,11 +1966,23 @@ def _(
         plt.tight_layout()
         return fig
 
-    mo.vstack([
-        mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
-        ui_graph_run,
-        _plot_graph_results(graph_histories),
-    ])
+    mo.vstack(
+        [
+            mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
+            ui_graph_run,
+            _plot_graph_results(graph_histories),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("""
+    ## Hyperparameter Size Sweep
+
+    Tests available parameter sizes
+    """)
     return
 
 

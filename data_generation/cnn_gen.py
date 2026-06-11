@@ -1,6 +1,8 @@
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
+import numpy as np
 import torch
 from torch.utils.data import Dataset
 
@@ -9,25 +11,14 @@ from data_generation.label import Label
 
 
 class CNNPattern(Enum):
-    # (type, allow_missing, allow_randomized, allow_distraction)
-    HV_LINES = ("hv", False, False)
-    HV_LINES_MISSING = ("hv", True, False)
-    HV_LINES_RANDOMIZED = ("hv", False, True)
-    HV_LINES_MISSING_RANDOMIZED = ("hv", True, True)
+    HV_LINES = "Horizontal & Vertical"
+    DIAGONAL = "Diagonal"
 
-    DIAGONAL = ("diagonal", False, False)
-    DIAGONAL_MISSING = ("diagonal", True, False)
-    DIAGONAL_RANDOMIZED = ("diagonal", False, True)
-    DIAGONAL_MISSING_RANDOMIZED = ("diagonal", True, True)
+    SMILEY = "Smiley"
+    PARALLEL_DIAGONAL = "Parallel Diagonal"
 
-    CORNER = ("corner", False, False)
-    SMILEY = ("smiley", False, False)
-    PARALLEL_DIAGONAL = ("parallel_diagonal", False, False)
-
-    def __init__(self, type: str, allow_missing: bool, allow_randomized: bool):
+    def __init__(self, type: str) -> None:
         self.type = type
-        self.allow_missing = allow_missing
-        self.allow_randomized = allow_randomized
 
 
 type RawCNNSample = tuple[torch.Tensor, int, Label]
@@ -43,7 +34,7 @@ class CNNDataset(Dataset[RawCNNSample]):
         noise_std: float = 0.15,
         seed: int = 42,
         brightness: float = 3.0,
-        pattern: CNNPattern = CNNPattern.DIAGONAL_MISSING,
+        pattern: CNNPattern = CNNPattern.PARALLEL_DIAGONAL,
         distraction: bool = False,
         line_length: int = 3,
     ) -> None:
@@ -61,63 +52,6 @@ class CNNDataset(Dataset[RawCNNSample]):
 
     def __len__(self) -> int:
         return self.size
-
-    def _apply_missing_logic(
-        self,
-        coords: list[tuple[int, int]],
-        generator: torch.Generator,
-    ) -> list[tuple[int, int]]:
-        """Helper to randomly cut out middle pixel(s) of a line.
-        50% probability to drop each middle pixel.
-        """
-        if not self.pattern.allow_missing or len(coords) < 3:
-            return coords
-
-        endpoints = [coords[0], coords[-1]]
-        middle_candidates = coords[1:-1]
-
-        kept_middles = [
-            pt
-            for pt in middle_candidates
-            if torch.rand(1, generator=generator).item() > 0.6667
-        ]
-
-        return endpoints + kept_middles
-
-    def _apply_randomized_logic(
-        self,
-        coords: list[tuple[int, int]],
-        generator: torch.Generator,
-        y: int,
-    ) -> list[tuple[int, int]]:
-        """Helper to shift middle pixel(s)"""
-        if len(coords) < 3:
-            return coords
-
-        new_coords = list(coords)
-        middle_indices = range(1, len(new_coords) - 1)  # [1] or [1, 2]
-
-        for idx in middle_indices:
-            r, c = new_coords[idx]
-            if self.pattern.type == "hv":
-                # horizontal & vertical shifts
-                shift = int(torch.randint(-1, 2, (1,), generator=generator).item())
-                new_coords[idx] = (max(0, min(7, r + shift)), c)
-
-            elif self.pattern.type == "diagonal":
-                # Only horizontal/vertical adjustments to shift off the diagonal
-                dc = 0
-
-                # 2/3 chance to stay in place, 1/3 chance to shift
-                if torch.rand(1, generator=generator).item() > 0.66:
-                    if torch.rand(1, generator=generator).item() > 0.5:
-                        dc = 1  # right
-                    else:
-                        dc = -1  # left
-
-                new_coords[idx] = (max(0, min(7, r)), max(0, min(7, c + dc)))
-
-        return new_coords
 
     def _get_hv_lines(
         self, generator: torch.Generator
@@ -146,12 +80,7 @@ class CNNDataset(Dataset[RawCNNSample]):
             for i in range(length):
                 full_coords.append((r_start + i, c))
 
-        if self.pattern.allow_randomized:
-            full_coords = self._apply_randomized_logic(full_coords, generator, y)
-
-        final_coords = self._apply_missing_logic(full_coords, generator)
-
-        return final_coords, y
+        return full_coords, y
 
     def _get_diagonal(
         self, generator: torch.Generator
@@ -178,11 +107,7 @@ class CNNDataset(Dataset[RawCNNSample]):
 
         full_coords = [(r_start + r, c_start + c) for r, c in full_coords_rel]
 
-        if self.pattern.allow_randomized:
-            full_coords = self._apply_randomized_logic(full_coords, generator, y)
-
-        final_coords = self._apply_missing_logic(full_coords, generator)
-        return final_coords, y
+        return full_coords, y
 
     def _get_smiley(
         self, generator: torch.Generator
@@ -250,16 +175,17 @@ class CNNDataset(Dataset[RawCNNSample]):
 
         # long diagonal, placed randomly within bounds
         # ends with 5, to ensure the short diagonal doesn't go out of bounds
-        long_r = torch.randint(0, 5, (1,), generator=generator).item()
-        long_c = torch.randint(0, 5, (1,), generator=generator).item()
+        long_r = torch.randint(0, 6, (1,), generator=generator).item()
+        long_c = torch.randint(0, 6, (1,), generator=generator).item()
         long_coords = get_line(3, long_dir, long_r, long_c)
 
         long_rows = [r for r, c in long_coords]
         long_cols = [c for r, c in long_coords]
 
+        gap = 1
         # Create forbidden zone, just the main diagonal with a gap of one
-        min_r, max_r = min(long_rows) - 1, max(long_rows) + 1
-        min_c, max_c = min(long_cols) - 1, max(long_cols) + 1
+        min_r, max_r = min(long_rows) - gap, max(long_rows) + gap
+        min_c, max_c = min(long_cols) - gap, max(long_cols) + gap
 
         valid_starts = []
         for r in range(7):
@@ -286,17 +212,18 @@ class CNNDataset(Dataset[RawCNNSample]):
         x = torch.randn(8, 8, generator=generator)
 
         # Pattern generation routing
-        if self.pattern.type == "hv":
+        if self.pattern == CNNPattern.HV_LINES:
             coords, y = self._get_hv_lines(generator)
+
             for r, c in coords:
                 x[r, c] += self.brightness
 
-        elif self.pattern.type == "diagonal":
+        elif self.pattern == CNNPattern.DIAGONAL:
             coords, y = self._get_diagonal(generator)
             for r, c in coords:
                 x[r, c] += self.brightness
 
-        elif self.pattern.type == "smiley":
+        elif self.pattern == CNNPattern.SMILEY:
             eye_coords, mouth_coords, y = self._get_smiley(generator)
             coords = eye_coords + mouth_coords
 
@@ -305,7 +232,7 @@ class CNNDataset(Dataset[RawCNNSample]):
 
             for r, c in mouth_coords:
                 x[r, c] += self.brightness
-        elif self.pattern.type == "parallel_diagonal":
+        elif self.pattern == CNNPattern.PARALLEL_DIAGONAL:
             long_coords, short_coords, y = self._get_parallel_diagonal(generator)
             coords = long_coords + short_coords
 
@@ -317,6 +244,8 @@ class CNNDataset(Dataset[RawCNNSample]):
             # Saves some trouble
             for r, c in short_coords:
                 x[r, c] += self.brightness * 1.5
+        else:
+            raise ValueError(f"Unknown pattern type: {self.pattern.type}")
 
         # Distraction Logic
         if self.distraction:
@@ -347,6 +276,176 @@ class CNNDataset(Dataset[RawCNNSample]):
         x_norm = (x - x.min()) / (x.max() - x.min())
 
         return x_norm.flatten(), y, Label.SPATIAL
+
+
+class SpatialConfig(NamedTuple):
+    primary: list[tuple[int, int]]
+    secondary: list[tuple[int, int]]
+    y: int
+
+
+def _diagonal_line(
+    length: int, direction: int, row_start: int, col_start: int
+) -> list[tuple[int, int]]:
+    # For example:
+    # row = 0, col = 0
+    # So, up diagonal starts at (2, 0), then (1, 1), then (0, 2) ROW INDEX FIRST
+    # So row_start = 0, (2 - 0) = 2
+    # Then, row_start = 0, (2 - 1) = 1
+    # Then, row_start = 0, (2 - 2) = 0
+    # For col it is obvious
+    # up = [(row_start + (2 - i), col_start + i) for i in range(3)]
+
+    # Down diagonal just adds 1 to both indices to go down
+    # down = [(row_start + i, col_start + i) for i in range(3)]
+    # Those two directions are merged here
+    return [
+        (
+            row_start + (length - 1 - i) if direction == 0 else row_start + i,
+            col_start + i,
+        )
+        for i in range(length)
+    ]
+
+
+def enumerate_configs(pattern: CNNPattern) -> list[SpatialConfig]:
+    configs = []
+
+    if pattern == CNNPattern.HV_LINES:
+        # horizontal
+        for row in range(8):
+            for col_start in range(
+                6
+            ):  # range of 6 as we have a line of three, in a grid of 8, so it can only be placed in cols [0, 1, 2, 3, 4, 5]
+                coords = [
+                    (row, col_start + i) for i in range(3)
+                ]  # iterate three times to place 3 pixels
+                configs.append(SpatialConfig(primary=coords, secondary=[], y=0))
+
+        # vertical
+        for col in range(8):
+            for row_start in range(
+                6
+            ):  # range of 6 as we have a line of three, in a grid of 8, so it can only be placed in rows [0, 1, 2, 3, 4, 5]
+                coords = [
+                    (row_start + i, col) for i in range(3)
+                ]  # iterate three times to place 3 pixels
+                configs.append(SpatialConfig(primary=coords, secondary=[], y=1))
+
+    elif pattern == CNNPattern.DIAGONAL:
+        # Both limited to 6, as we have diagonals of three, so starting pixels can never be beyond row/col 5
+        for row_start in range(6):
+            for col_start in range(6):
+                configs.append(
+                    SpatialConfig(
+                        primary=_diagonal_line(3, 0, row_start, col_start),
+                        secondary=[],
+                        y=0,
+                    )
+                )
+                configs.append(
+                    SpatialConfig(
+                        primary=_diagonal_line(3, 1, row_start, col_start),
+                        secondary=[],
+                        y=1,
+                    )
+                )
+
+    elif pattern == CNNPattern.PARALLEL_DIAGONAL:
+        gap = 1
+
+        for long_dir in range(2):
+            for y in range(2):
+                short_dir = long_dir if y == 0 else 1 - long_dir
+
+                # Place the diagonal of 3 (long diagonal)
+                for long_row in range(6):
+                    for long_col in range(6):
+                        long_coords = _diagonal_line(3, long_dir, long_row, long_col)
+
+                        # Calculate the bounding box
+                        # For both directions, the diagonal spans a 3x3 box
+                        # So when we reason from the top left corner, the box extends two to the right (max_row) and two down (max_col)
+                        min_row, max_row = long_row - gap, long_row + 2 + gap
+                        min_col, max_col = long_col - gap, long_col + 2 + gap
+
+                        # Place the diagonal of 2 (short diagonal)
+                        for row in range(7):
+                            for col in range(7):
+                                # Is short diagonal within the bounding box?
+                                row_overlap = row <= max_row and row + 1 >= min_row
+                                col_overlap = col <= max_col and col + 1 >= min_col
+
+                                if not (row_overlap and col_overlap):
+                                    short_coords = _diagonal_line(
+                                        2, short_dir, row, col
+                                    )
+
+                                    configs.append(
+                                        SpatialConfig(
+                                            primary=long_coords,
+                                            secondary=short_coords,
+                                            y=y,
+                                        )
+                                    )
+
+    return configs
+
+
+def generate_from_config_pool(
+    config_pool: list[SpatialConfig],
+    num_samples: int,
+    save_path: str | Path,
+    noise_seed: int,
+    noise_std: float = 0.15,
+    brightness: float = 3.0,
+    distraction: bool = False,
+) -> list[RawCNNSample]:
+    """Generate samples by going through the config_pool, adding noise and distraction pixels"""
+    samples = []
+
+    rng = np.random.default_rng(noise_seed)
+    indices = rng.choice(
+        len(config_pool), size=num_samples, replace=num_samples > len(config_pool)
+    )
+
+    for i, cfg_idx in enumerate(indices):
+        primary_coords, secondary_coords, y = config_pool[cfg_idx]
+        all_coords = primary_coords + secondary_coords
+
+        g = torch.Generator().manual_seed(noise_seed + i)
+        x = torch.randn(8, 8, generator=g)
+
+        for r, c in primary_coords:
+            x[r, c] += brightness
+
+        for r, c in secondary_coords:
+            x[r, c] += brightness * 1.5
+
+        if distraction:
+            candidates = [
+                (r, c)
+                for r in range(8)
+                for c in range(8)
+                if not any(max(abs(r - pr), abs(c - pc)) <= 1 for pr, pc in all_coords)
+            ]
+
+            num_d = int(torch.randint(1, 9, (1,), generator=g).item())
+
+            if candidates:
+                perm = torch.randperm(len(candidates), generator=g)
+                for j in range(min(num_d, len(candidates))):
+                    dr, dc = candidates[perm[j].item()]
+                    x[dr, dc] += brightness / 1.5
+
+        x += torch.randn(x.size(), generator=g) * noise_std
+        x_norm = (x - x.min()) / (x.max() - x.min())
+        samples.append((x_norm.flatten(), y, Label.SPATIAL))
+
+    output_path = Path(save_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(samples, output_path)
+    return samples
 
 
 def generate_cnn_dataset(

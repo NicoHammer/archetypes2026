@@ -283,15 +283,21 @@ def _get_trainer_callbacks() -> list[pl.Callback]:
 
 
 def _build_model(
-    model_name: str, task_type: str, target_params: int, archetype: str
+    model_name: str,
+    task_type: str,
+    target_params: int,
+    archetype: str,
+    learning_rate: float | None = None,
 ) -> pl.LightningModule:
+    lr = learning_rate if learning_rate is not None else config.training.learning_rate
+
     if model_name == "mlp":
         hyperparams = config.mlp.sweep[target_params]
         model = MLP(
             input_dim=config.data.input_dim,
             hidden_dims=hyperparams.hidden_dims,
             dropout=config.mlp.dropout,
-            learning_rate=config.training.learning_rate,
+            learning_rate=lr,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
         )
@@ -310,9 +316,9 @@ def _build_model(
             n_layers=hyperparams.n_layers,
             dim_feedforward=hyperparams.dim_feedforward,
             dropout=config.transformer.dropout,
-            learning_rate=config.training.learning_rate,
+            learning_rate=lr,
             weight_decay=config.training.weight_decay,
-            use_mlp=config.transformer.use_mlp,
+            use_mlp=hyperparams.use_mlp,
         )
 
     elif model_name == "cnn":
@@ -331,7 +337,7 @@ def _build_model(
             model = SimpleCNN(
                 in_channels=channels,
                 dropout=config.cnn.dropout,
-                learning_rate=config.training.learning_rate,
+                learning_rate=lr,
                 weight_decay=config.training.weight_decay,
                 task_type=task_type,
                 hidden_dims=hyperparams.hidden_dims,
@@ -343,7 +349,7 @@ def _build_model(
             model = CNN(
                 in_channels=channels,
                 dropout=config.cnn.dropout,
-                learning_rate=config.training.learning_rate,
+                learning_rate=lr,
                 weight_decay=config.training.weight_decay,
                 task_type=task_type,
                 hidden_dims=hyperparams.hidden_dims,
@@ -366,7 +372,7 @@ def _build_model(
             node_dim=node_dim,
             hidden_dims=hyperparams.hidden_dims,
             dropout=config.gcn.dropout,
-            learning_rate=config.training.learning_rate,
+            learning_rate=lr,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
         )
@@ -378,7 +384,7 @@ def _build_model(
             hidden_dim=hyperparams.hidden_dim,
             num_layers=hyperparams.num_layers,
             dropout=config.rnn.dropout,
-            learning_rate=config.training.learning_rate,
+            learning_rate=lr,
             weight_decay=config.training.weight_decay,
             task_type=task_type,
             archetype=archetype,

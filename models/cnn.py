@@ -22,7 +22,7 @@ class SimpleCNN(ArchetypeModel):
         self.features = nn.Sequential()
         in_ch = in_channels
         for out_ch in hidden_dims:
-            self.features.append(self._make_conv_block(in_ch, out_ch, dropout))
+            self.features.append(self._make_conv_block(in_ch, out_ch))
             in_ch = out_ch
 
         self.global_pool = nn.AdaptiveAvgPool2d(1)
@@ -37,13 +37,26 @@ class SimpleCNN(ArchetypeModel):
             nn.Linear(hidden_cls, num_classes),
         )
 
-    def _make_conv_block(self, in_ch, out_ch, dropout: float = 0.1, stride=1):
+    def _make_conv_block(self, in_ch, out_ch, stride=1):
         return nn.Sequential(
-            nn.Conv2d(in_ch, out_ch, kernel_size=3, stride=stride, padding=1),
+            nn.Conv2d(in_ch, out_ch, kernel_size=3, stride=stride, padding=2),
             nn.BatchNorm2d(out_ch),
             nn.ReLU(),
-            nn.Dropout2d(p=dropout),
         )
+
+    def configure_optimizers(self):
+        optimizer = torch.optim.AdamW(
+            self.parameters(),
+            lr=self.hparams.learning_rate,
+            weight_decay=self.hparams.weight_decay,
+        )
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="max", factor=0.5, patience=20, min_lr=1e-5
+        )
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {"scheduler": scheduler, "monitor": "val_metric"},
+        }
 
     def forward(self, x):
         x = self.features(x)

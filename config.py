@@ -74,6 +74,7 @@ class TransformerHyperparams:
     n_heads: int = 4
     n_layers: int = 2
     dim_feedforward: int = 64
+    use_mlp: bool = True
 
 
 @dataclass
@@ -82,6 +83,8 @@ class TransformerConfig:
 
     n_tokens: int = 16  # input_dim must be divisible by n_tokens; 16×4 = 64
     dropout: float = 0.1
+    # Global default for the interactive notebook only; the sweep below decides
+    # MLP on/off per-config via TransformerHyperparams.use_mlp.
     use_mlp: bool = True
     tokens_per_archetype: dict[str, int] = field(
         default_factory=lambda: {
@@ -90,14 +93,30 @@ class TransformerConfig:
             "relational": 8,
         }
     )
+    # Depth-led sweep for the GCN/relational head-to-head: layers ≈ multi-hop
+    # capacity. Param counts below measured at the relational tokenization
+    # (n_tokens=8). The 150K entry is a wide-shallow control (more params, only
+    # 2 hops, no MLP); the 200K 4-layer entry is the strong multi-hop candidate.
     sweep: dict[int, TransformerHyperparams] = field(
         default_factory=lambda: {
+            10_000: TransformerHyperparams(
+                d_model=32, n_heads=4, n_layers=1, dim_feedforward=64, use_mlp=True
+            ),  # ~8.9K params — 1 layer, MLP on (weak single-hop)
             20_000: TransformerHyperparams(
-                d_model=48, n_heads=4, n_layers=2, dim_feedforward=0
-            ),  # ~15.8K params
-            30_000: TransformerHyperparams(
-                d_model=48, n_heads=4, n_layers=3, dim_feedforward=0
-            ),  # ~28.8k params
+                d_model=48, n_heads=4, n_layers=2, dim_feedforward=0, use_mlp=False
+            ),  # ~19.5K params — attention-only
+            50_000: TransformerHyperparams(
+                d_model=48, n_heads=4, n_layers=2, dim_feedforward=160, use_mlp=True
+            ),  # ~50.9K params — 2 layers + MLP
+            100_000: TransformerHyperparams(
+                d_model=64, n_heads=4, n_layers=3, dim_feedforward=128, use_mlp=True
+            ),  # ~101K params — 3 layers + MLP
+            150_000: TransformerHyperparams(
+                d_model=128, n_heads=4, n_layers=2, dim_feedforward=0, use_mlp=False
+            ),  # ~134K params — wide-shallow control (2 layers, attention-only)
+            200_000: TransformerHyperparams(
+                d_model=64, n_heads=4, n_layers=4, dim_feedforward=256, use_mlp=True
+            ),  # ~201K params — 4 layers + MLP (multi-hop candidate)
         }
     )
 
@@ -158,29 +177,20 @@ class CNNConfig:
     kernel_size: tuple[int, int] | int = 3
     kernel_size_seq: tuple[int, int] | int = (1, 3)
     channels_seq: int = 2
-    pool_mode: str = "gap"  # "gap" or "flatten"
+    pool_mode: str = "gap"
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
-            # 10: CNNHyperparams(hidden_dims=(1,)),
-            # 26 params
-            # 25: CNNHyperparams(hidden_dims=(1, 1)),
-            # 47 params
-            # 50: CNNHyperparams(hidden_dims=(2, 1)),
-            # 129 params
-            # 100: CNNHyperparams(hidden_dims=(4, 2)),
-            # 401 params
-            500: CNNHyperparams(hidden_dims=(8, 4)),
-            # 1_000: CNNHyperparams(hidden_dims=(8, 8)),
-            # 705 params
-            1_000: CNNHyperparams(hidden_dims=(8, 16)),
-            # ~6.0K
-            # 2_500: CNNHyperparams(hidden_dims=(8, 16, 16)),
-            # 5_000: CNNHyperparams(hidden_dims=(8, 16, 32)),
-            # 10_000: CNNHyperparams(hidden_dims=(16, 32)),
-            # 20_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
-            # 10_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
-            # going above 6K not tested yet
-            # Should be tested once models with fewer params can't figure out the problem archetypes
+            10: CNNHyperparams(hidden_dims=(1,)),
+            25: CNNHyperparams(hidden_dims=(2,)),
+            50: CNNHyperparams(hidden_dims=(4,)),
+            100: CNNHyperparams(hidden_dims=(2, 2)),
+            500: CNNHyperparams(hidden_dims=(4, 4)),
+            1000: CNNHyperparams(hidden_dims=(8, 8)),
+            2_500: CNNHyperparams(hidden_dims=(16, 16)),
+            5_000: CNNHyperparams(hidden_dims=(16, 32)),
+            10_000: CNNHyperparams(hidden_dims=(32, 32)),
+            20_000: CNNHyperparams(hidden_dims=(32, 64)),
+            40_000: CNNHyperparams(hidden_dims=(64, 64)),
         }
     )
 
@@ -216,6 +226,8 @@ class ProjectConfig:
             30_000,
             50_000,
             100_000,
+            150_000,
+            200_000,
         ]
 
 

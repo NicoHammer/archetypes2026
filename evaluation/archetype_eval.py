@@ -428,13 +428,13 @@ def _ensure_translated_dataset(
     num_samples = config.data.num_samples
 
     if archetype == "mlp_example":
-        raw_path = data_dir / f"mlp_example_raw_seed{seed}.pt"
+        raw_path = data_dir / f"mlp_example_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_mlp_example_dataset(
                 save_path=raw_path, n=config.data.input_dim, seed=seed
             )
     elif archetype == "relational":
-        raw_path = data_dir / f"relational_raw_seed{seed}.pt"
+        raw_path = data_dir / f"relational_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_gcn_dataset(
                 save_path=raw_path,
@@ -443,11 +443,11 @@ def _ensure_translated_dataset(
                 noise_std=config.gcn.noise_std,
             )
     elif archetype == "spatial":
-        raw_path = data_dir / f"spatial_raw_seed{seed}.pt"
+        raw_path = data_dir / f"spatial_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
     elif archetype == "transformer":
-        raw_path = data_dir / f"transformer_raw_seed{seed}.pt"
+        raw_path = data_dir / f"transformer_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_transformer_dataset(
                 save_path=raw_path,
@@ -456,7 +456,7 @@ def _ensure_translated_dataset(
                 seed=seed,
             )
     elif archetype == "sequential":
-        raw_path = data_dir / f"rnn_raw_seed{seed}.pt"
+        raw_path = data_dir / f"rnn_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             from data_generation.rnn_gen import generate_rnn_dataset
 
@@ -467,13 +467,13 @@ def _ensure_translated_dataset(
                 seed=seed,
             )
     elif archetype == "xor":
-        raw_path = data_dir / f"xor_raw_seed{seed}.pt"
+        raw_path = data_dir / f"xor_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_xor_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
     elif archetype == "pairwise":
-        raw_path = data_dir / f"pairwise_raw_seed{seed}.pt"
+        raw_path = data_dir / f"pairwise_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_pairwise_dir_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim

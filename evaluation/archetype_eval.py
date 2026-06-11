@@ -315,7 +315,7 @@ def _build_model(
             dropout=config.transformer.dropout,
             learning_rate=lr,
             weight_decay=config.training.weight_decay,
-            use_mlp=config.transformer.use_mlp,
+            use_mlp=hyperparams.use_mlp,
         )
 
     elif model_name == "cnn":

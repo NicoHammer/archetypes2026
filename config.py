@@ -70,7 +70,7 @@ class TransformerHyperparams:
 class TransformerConfig:
     """Tunable hyperparameters specifically for the Transformer."""
 
-    n_tokens: int = 16     # input_dim must be divisible by n_tokens; 16×4 = 64
+    n_tokens: int = 16  # input_dim must be divisible by n_tokens; 16×4 = 64
     dropout: float = 0.1
     use_mlp: bool = True
     sweep: dict[int, TransformerHyperparams] = field(
@@ -133,30 +133,20 @@ class CNNConfig:
     kernel_size: tuple[int, int] | int = 3
     kernel_size_seq: tuple[int, int] | int = (1, 3)
     channels_seq: int = 2
-    pool_mode: str = "gap"  # "gap" or "flatten"
+    pool_mode: str = "gap"
     sweep: dict[int, CNNHyperparams] = field(
         default_factory=lambda: {
             1_0: CNNHyperparams(hidden_dims=(1,)),
-            # 26 params
-            # 25: CNNHyperparams(hidden_dims=(1, 1)),
-            # 47 params
-            50: CNNHyperparams(hidden_dims=(2, 2)),
-            # 129 params
-            # 100: CNNHyperparams(hidden_dims=(4, 2)),
-            # 401 params
+            2_5: CNNHyperparams(hidden_dims=(2,)),
+            5_0: CNNHyperparams(hidden_dims=(4,)),
+            100: CNNHyperparams(hidden_dims=(2, 2)),
             500: CNNHyperparams(hidden_dims=(4, 4)),
             1000: CNNHyperparams(hidden_dims=(8, 8)),
-            #
-            # 705 params
-            # ~6.0K
-            5_000: CNNHyperparams(hidden_dims=(16, 16)),
-            10_000: CNNHyperparams(hidden_dims=(16, 32)),
-            # 20_000: CNNHyperparams(hidden_dims=(8, 32)),
-            # 25_000: CNNHyperparams(hidden_dims=(32, 8)),
-            # 20_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
-            # 10_000: CNNHyperparams(hidden_dims=(16, 32, 64)),
-            # going above 6K not tested yet
-            # Should be tested once models with fewer params can't figure out the problem archetypes
+            2_500: CNNHyperparams(hidden_dims=(16, 16)),
+            5_000: CNNHyperparams(hidden_dims=(16, 32)),
+            10_000: CNNHyperparams(hidden_dims=(32, 32)),
+            20_000: CNNHyperparams(hidden_dims=(32, 64)),
+            40_000: CNNHyperparams(hidden_dims=(64, 64)),
         }
     )
 

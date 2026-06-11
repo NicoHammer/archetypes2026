@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.23.3"
+__generated_with = "0.23.8"
 app = marimo.App(width="medium", auto_download=["html"])
 
 
@@ -29,36 +29,37 @@ def _():
     if repo_root_str not in sys.path:
         sys.path.insert(0, repo_root_str)
 
-    import copy
+    import hashlib
+    import json
     import math
+    import os
     import warnings
     from enum import Enum
 
+    import lightning.pytorch as pl
     import matplotlib.pyplot as plt
     import networkx as nx
     import numpy as np
+    from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 
+    from config import config
     from data_generation.label import Label
+    from models.base import ArchetypeModel
+    from models.cnn import CNN
     from models.gcn import GCN
     from models.mlp import MLP
+    from models.rnn import RNN
+    from models.transformer import Transformer
+    from translation.to_cnn import translate_cnn_dataset
     from translation.to_gcn import translate_gcn_dataset
-
-    def translate_mlp_dynamic(
-        source_path: str | Path, target_path: str | Path
-    ) -> list[tuple[torch.Tensor, int]]:
-        source = Path(source_path)
-        target = Path(target_path)
-        data = torch.load(source, weights_only=False)
-        translated = []
-        for item in data:
-            x, y = item[0], item[1]
-            x_tensor = torch.as_tensor(x, dtype=torch.float32).flatten()
-            translated.append((x_tensor, 1 if y > 0 else 0))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(translated, target)
-        return translated
+    from translation.to_mlp_example import translate_mlp_example_dataset
+    from translation.to_rnn import translate_rnn_dataset
+    from translation.to_transformer import translate_transformer_dataset
 
     return (
+        ArchetypeModel,
+        CNN,
+        EarlyStopping,
         Enum,
         F,
         GATConv,
@@ -68,20 +69,29 @@ def _():
         Label,
         MLP,
         PyGDataLoader,
+        RNN,
         SAGEConv,
         StdDataLoader,
-        copy,
+        Transformer,
+        config,
         global_add_pool,
+        hashlib,
+        json,
         math,
         mo,
         nn,
         np,
         nx,
+        os,
         pd,
+        pl,
         plt,
         torch,
+        translate_cnn_dataset,
         translate_gcn_dataset,
-        translate_mlp_dynamic,
+        translate_mlp_example_dataset,
+        translate_rnn_dataset,
+        translate_transformer_dataset,
         warnings,
     )
 
@@ -97,15 +107,13 @@ def _(mo):
 @app.cell
 def _(np, nx, plt):
     def visualize_data_archetypes(d=16):
-        N = int(np.sqrt(d))
+        N = int(d**0.5)
         np.random.seed(42)
 
         figsize = (12, 4)
         cmap = "coolwarm"
 
-        # ==========================================
         # 1. DEFAULT (Single Node, N Features)
-        # ==========================================
         fig1, (ax1_native, ax1_graph) = plt.subplots(1, 2, figsize=figsize)
         fig1.suptitle("Default / MLP Archetype", fontsize=18, fontweight="bold", y=1.05)
 
@@ -186,9 +194,7 @@ def _(np, nx, plt):
             pad=15,
         )
 
-        # ==========================================
         # 2. RELATIONAL (GCN)
-        # ==========================================
         fig2, (ax2_native, ax2_graph) = plt.subplots(1, 2, figsize=figsize)
         fig2.suptitle(
             "Relational / GCN Archetype", fontsize=18, fontweight="bold", y=1.08
@@ -241,9 +247,7 @@ def _(np, nx, plt):
         )
         ax2_graph.margins(0.2)
 
-        # ==========================================
         # 3. SEQUENTIAL (RNN)
-        # ==========================================
         fig3, (ax3_native, ax3_graph) = plt.subplots(1, 2, figsize=figsize)
         fig3.suptitle(
             "Sequential / RNN Archetype", fontsize=18, fontweight="bold", y=1.08
@@ -296,9 +300,7 @@ def _(np, nx, plt):
         )
         ax3_graph.margins(0.15)
 
-        # ==========================================
         # 4. SPATIAL (CNN)
-        # ==========================================
         fig4, (ax4_native, ax4_graph) = plt.subplots(1, 2, figsize=(12, 5))
         fig4.suptitle("Spatial / CNN Archetype", fontsize=18, fontweight="bold", y=1.05)
 
@@ -346,9 +348,7 @@ def _(np, nx, plt):
         )
         ax4_graph.margins(0.15)
 
-        # ==========================================
         # 5. TRANSFORMER (Complete Graph)
-        # ==========================================
         fig5, (ax5_native, ax5_graph) = plt.subplots(1, 2, figsize=(12, 5))
         fig5.suptitle("Transformer Archetype", fontsize=18, fontweight="bold", y=1.05)
 
@@ -359,11 +359,11 @@ def _(np, nx, plt):
         ax5_native.set_xticks([])
         ax5_native.set_yticks([])
         ax5_native.imshow(features_trans, cmap="Oranges")
-        for i in range(N):
+        for _i in range(N):
             ax5_native.text(
                 -0.8, i, f"Token {i}", ha="right", va="center", fontweight="bold"
             )
-            for j in range(N):
+            for _j in range(N):
                 ax5_native.text(
                     j,
                     i,
@@ -438,14 +438,14 @@ def _(mo):
     mo.md(r"""
     ## 1. Procedural Dataset Generation (Generalized Topological Variants)
 
-    The rules below have been generalized to support any valid dimension $N$.
+    The rules below have been generalized to support any valid dimension $d$, where $\sqrt{d}$ is a multiple of 4.
     They are designed to test the limits of Graph Convolutional architectures and the 1-Weisfeiler-Lehman test.
     """)
     return
 
 
 @app.cell
-def _(Enum, Label, math, mo, np, nx, torch, warnings):
+def _(Enum, Label, mo, np, nx, torch, warnings):
     class TopologyRule(Enum):
         # isomorphic graphs
         V1_ISOMORPHIC_FEATURE_CLUSTERS = (
@@ -493,76 +493,121 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
         V15_MLP_WIN_ISOMORPHIC_INDEX = (
             "MLP Win: Fixed Sensor Grid (Isomorphic Topology)"
         )
+        V16_BIPARTITE_COLLISION = "Bipartite Spectral Collapse"
+        V17_TRANSFORMER_TRAP = "Isomorphic Gram Matrix (Cycle Swap)"
+        V18_ANTI_GCN_ISOMORPHISM_TRAP = "Cube Automorphism (GCN Anti-Archetype)"
+        V19_SPECTRAL_ISOMORPHISM = "Circular Ladder Automorphism (Gram Matrix Leak)"
+        V20_DIRECTED_ECHO = "Asymmetric Twin Echo (Directed Path Trap)"
+        V21_UNDIRECTED_ANCHOR = "Undirected Mirage (Weak-Backbone Laplacian Trap)"
+        V22_INFORMATION_BOTTLENECK = "Information Bottleneck (The Spy)"
+        V23_STOCHASTIC_SMURFING = "Stochastic Smurfing (Grafted Random Economy)"
 
     class ArchetypeVerifier:
         @staticmethod
         def verify_mlp_blindness(
-            G1: nx.Graph,
-            G0: nx.Graph,
-            matrix1: torch.Tensor,
-            matrix0: torch.Tensor,
-            rule: TopologyRule,
+            matrix1: torch.Tensor, matrix0: torch.Tensor, rule: TopologyRule
         ):
-            if not nx.is_isomorphic(G1, G0):
-                if rule not in [
-                    TopologyRule.V6_DIFF_TOPOLOGY_ASSORTATIVITY,
-                    TopologyRule.V7_DIFF_TOPOLOGY_BIPARTITE,
-                    TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
-                    TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
-                ]:
-                    warnings.warn(
-                        f"MLP is not blind! Graphs are not isomorphic for rule {rule.name}.",
-                        UserWarning,
-                    )
-
             sorted_m1, _ = torch.sort(matrix1.flatten())
             sorted_m0, _ = torch.sort(matrix0.flatten())
 
             if not torch.allclose(sorted_m1, sorted_m0, atol=1e-5):
-                if rule not in [
-                    TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
-                    TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE,
-                    TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
-                ]:
-                    warnings.warn(
-                        "MLP is not blind! Multisets of the flattened arrays differ."
-                    )
+                warnings.warn(
+                    f"MLP Leak! Multisets of the flattened arrays differ for rule {rule.name}."
+                )
 
         @staticmethod
-        def verify_gcn_solvable(
+        def verify_cnn_blindness(matrix1: torch.Tensor, matrix0: torch.Tensor, N: int):
+            mat_2d_1 = matrix1.view(N, N).clone()
+            mat_2d_1.fill_diagonal_(0)
+            mat_2d_0 = matrix0.view(N, N).clone()
+            mat_2d_0.fill_diagonal_(0)
+
+            density1, _ = torch.sort(mat_2d_1.sum(dim=1))
+            density0, _ = torch.sort(mat_2d_0.sum(dim=1))
+
+            if not torch.allclose(density1, density0, atol=1e-2):
+                warnings.warn(
+                    "CNN/Spectral Leak! The off-diagonal degree distributions differ."
+                )
+
+            try:
+                from translation.to_cnn import graph_grid_layout
+
+                img1 = graph_grid_layout(
+                    mat_2d_1, torch.diag(matrix1.view(N, N)), graphMode="spectral"
+                )
+                img0 = graph_grid_layout(
+                    mat_2d_0, torch.diag(matrix0.view(N, N)), graphMode="spectral"
+                )
+
+                sort_img1, _ = torch.sort(img1.flatten())
+                sort_img0, _ = torch.sort(img0.flatten())
+
+                if not torch.allclose(sort_img1, sort_img0, atol=1e-4):
+                    warnings.warn(
+                        "CNN Leak! Pixel multisets in the translated image differ."
+                    )
+                elif not torch.allclose(img1, img0, atol=1e-4):
+                    warnings.warn(
+                        "CNN Warning: Images have identical pixels but different spatial arrangements."
+                    )
+            except ImportError:
+                pass
+
+        @staticmethod
+        def verify_transformer_blindness(
             matrix1: torch.Tensor,
             matrix0: torch.Tensor,
             N: int,
             rule: TopologyRule,
         ):
-            if rule in [
-                TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY,
-                TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY,
-                TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE,
-                TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX,
-            ]:
-                return
+            M1 = matrix1.view(N, N)
+            M0 = matrix0.view(N, N)
+            G1 = M1 @ M1.T
+            G0 = M0 @ M0.T
+            sort_G1, _ = torch.sort(G1.flatten())
+            sort_G0, _ = torch.sort(G0.flatten())
 
-            def simulate_1hop_gcn_relu(mat):
+            if not torch.allclose(sort_G1, sort_G0, atol=1e-4):
+                warnings.warn(
+                    f"Transformer Leak! Gram Matrix multisets differ for rule {rule.name}."
+                )
+
+        @staticmethod
+        def verify_rnn_blindness(matrix1: torch.Tensor, matrix0: torch.Tensor, N: int):
+            seq_sums1, _ = torch.sort(matrix1.view(N, N).sum(dim=1))
+            seq_sums0, _ = torch.sort(matrix0.view(N, N).sum(dim=1))
+            if not torch.allclose(seq_sums1, seq_sums0, atol=1e-5):
+                warnings.warn("RNN Leak! The sequential step distribution differs.")
+
+        @staticmethod
+        def verify_gcn_solvable(matrix1: torch.Tensor, matrix0: torch.Tensor, N: int):
+            # simulate a full 2-hop normalized GCN to ensure deeper layers don't wash out
+            def simulate_2hop_gcn(mat):
                 mat_2d = mat.view(N, N)
                 features = torch.diag(mat_2d).view(N, 1)
                 A = mat_2d - torch.diag(features.flatten())
                 A_hat = A + torch.eye(N)
-                D_hat = torch.diag(1.0 / A_hat.sum(dim=1))
 
-                H = torch.mm(torch.mm(D_hat, A_hat), features)
+                # symmetric degree normalization (D^{-1/2} A D^{-1/2})
+                deg = A_hat.sum(dim=1).clamp(min=1e-5)
+                D_inv_sqrt = torch.diag(1.0 / torch.sqrt(deg))
+                norm_A = D_inv_sqrt @ A_hat @ D_inv_sqrt
 
-                H_centered = H - H.mean()
+                # layer 1 & 2
+                H1 = torch.nn.functional.relu(norm_A @ features)
+                H2 = torch.nn.functional.relu(norm_A @ H1)
 
-                H_relu = torch.nn.functional.relu(H_centered)
-                sorted_H, _ = torch.sort(H_relu.flatten())
-                return sorted_H
+                # pool
+                sorted_H2, _ = torch.sort(H2.flatten())
+                return sorted_H2
 
-            h1 = simulate_1hop_gcn_relu(matrix1)
-            h0 = simulate_1hop_gcn_relu(matrix0)
+            h1 = simulate_2hop_gcn(matrix1)
+            h0 = simulate_2hop_gcn(matrix0)
+
             if torch.allclose(h1, h0, atol=1e-5):
                 warnings.warn(
-                    "GCN Warning! 1-hop aggregations (post-ReLU) are identical."
+                    "GCN Warning! 2-hop aggregations are identical. The GCN is mathematically blind to this rule."
                 )
 
     class CustomGCNDataset(torch.utils.data.Dataset):
@@ -586,7 +631,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
             self.seed = seed
             self.verify_generation = verify_generation
 
-            self.N = int(math.sqrt(self.d))
+            self.N = int(d**0.5)
             if self.N * self.N != self.d:
                 raise ValueError(
                     f"Vector dimension d={self.d} must be a perfect square."
@@ -603,17 +648,14 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
             mat0, _, _ = self.__getitem__(0)
             mat1, _, _ = self.__getitem__(1)
 
-            def extract_graph(mat_flat):
-                mat_2d = mat_flat.view(self.N, self.N)
-                A = mat_2d - torch.diag(torch.diag(mat_2d))
-                G = nx.from_numpy_array(A.numpy())
-                return G
+            ArchetypeVerifier.verify_mlp_blindness(mat1, mat0, self.rule)
+            ArchetypeVerifier.verify_cnn_blindness(mat1, mat0, self.N)
+            ArchetypeVerifier.verify_transformer_blindness(
+                mat1, mat0, self.N, self.rule
+            )
+            ArchetypeVerifier.verify_rnn_blindness(mat1, mat0, self.N)
 
-            G0 = extract_graph(mat0)
-            G1 = extract_graph(mat1)
-
-            ArchetypeVerifier.verify_mlp_blindness(G1, G0, mat1, mat0, self.rule)
-            ArchetypeVerifier.verify_gcn_solvable(mat1, mat0, self.N, self.rule)
+            ArchetypeVerifier.verify_gcn_solvable(mat1, mat0, self.N)
 
         def __len__(self) -> int:
             return self.size
@@ -807,12 +849,12 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                     bipartite_color = nx.bipartite.color(G)
 
                     pos_idx, neg_idx = 0, self.N // 2
-                    for i in range(self.N):
-                        if bipartite_color[i] == 1:
-                            shuffled_features[i] = base_features[pos_idx]
+                    for _i in range(self.N):
+                        if bipartite_color[_i] == 1:
+                            shuffled_features[_i] = base_features[pos_idx]
                             pos_idx += 1
                         else:
-                            shuffled_features[i] = base_features[neg_idx]
+                            shuffled_features[_i] = base_features[neg_idx]
                             neg_idx += 1
                 else:
                     G = nx.cycle_graph(self.N)
@@ -836,7 +878,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                 evals, evecs = np.linalg.eigh(L)
 
                 if y == 1:
-                    # Fiedler vector (2nd smallest eigenvalue): maps to structural communities (Hhmophily)
+                    # Fiedler vector (2nd smallest eigenvalue): maps to structural communities (homophily)
                     fiedler_vec = np.asarray(evecs[:, 1]).flatten()
                     sorted_nodes = np.argsort(fiedler_vec)
                 else:
@@ -844,8 +886,8 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                     high_freq_vec = np.asarray(evecs[:, -1]).flatten()
                     sorted_nodes = np.argsort(high_freq_vec)
 
-                for i, n in enumerate(sorted_nodes):
-                    shuffled_features[n] = base_features[i]
+                for _i, n in enumerate(sorted_nodes):
+                    shuffled_features[n] = base_features[_i]
                 base_features = shuffled_features
 
             elif self.rule == TopologyRule.V9_DYN_EDGE_FLOW:
@@ -915,10 +957,10 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                             break
 
                 unselected = [n for n in nodes if n not in selected]
-                for i, n in enumerate(selected):
-                    shuffled_features[n] = base_features[i]
-                for i, n in enumerate(unselected):
-                    shuffled_features[n] = base_features[i + 3]
+                for _i, n in enumerate(selected):
+                    shuffled_features[n] = base_features[_i]
+                for _i, n in enumerate(unselected):
+                    shuffled_features[n] = base_features[_i + 3]
                 base_features = shuffled_features
 
             elif self.rule == TopologyRule.V11_DYN_PROXIMITY_VS_DISTANCE:
@@ -1004,7 +1046,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                                 if n not in [t] + neighbors + temp_nn_signal
                             ]
 
-                            # lookahead Check: ensure no unselected node mimics a hub
+                            # lookahead check: ensure no unselected node mimics a hub
                             has_spurious_hub = False
                             for u in temp_unselected:
                                 u_neighbors = list(G.neighbors(u))
@@ -1069,8 +1111,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                     for i, n in enumerate(nn_signal):
                         shuffled_features[n] = high_vals[i]
 
-                # shift the entire identical multiset up by 5.0
-                base_features = shuffled_features + 5.0
+                base_features = shuffled_features
 
             elif self.rule == TopologyRule.V13_MLP_WIN_CANCELLATION_DENSITY:
                 base_features = torch.ones(self.N)
@@ -1082,9 +1123,9 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                 else:
                     G = nx.cycle_graph(self.N)
                     nx.set_edge_attributes(G, 1.0, "weight")
-                    for i in range(self.N):
-                        if i % 4 in [2, 3]:
-                            base_features[i] = -1.0
+                    for _i in range(self.N):
+                        if _i % 4 in [2, 3]:
+                            base_features[_i] = -1.0
 
             elif self.rule == TopologyRule.V14_MLP_WIN_CANCELLATION_SCALE:
                 G = nx.cycle_graph(self.N)
@@ -1092,9 +1133,9 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                 nx.set_edge_attributes(G, w, "weight")
 
                 base_features = torch.ones(self.N)
-                for i in range(self.N):
-                    if i % 4 in [2, 3]:
-                        base_features[i] = -1.0
+                for _i in range(self.N):
+                    if _i % 4 in [2, 3]:
+                        base_features[_i] = -1.0
 
             elif self.rule == TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX:
                 G = nx.cycle_graph(self.N)
@@ -1106,6 +1147,478 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                 else:
                     mid = self.N // 2
                     G.add_edge(mid, (mid + 2) % self.N, weight=1.0)
+
+            elif self.rule == TopologyRule.V16_BIPARTITE_COLLISION:
+                G = nx.complete_bipartite_graph(self.N // 2, self.N // 2)
+                nx.set_edge_attributes(G, 1.0, "weight")
+
+                base_features = torch.zeros(self.N)
+                shuffled_features = torch.zeros(self.N)
+
+                # Partition A: nodes 0..3. Partition B: nodes 4..7
+                # Class 1: (+10, -10) in A. (+5, -5) in B.
+                # Class 0: (+10, -5) in A. (+5, -10) in B.
+                # in both classes, Partition A sums to 0, Partition B sums to 0
+                # CNN spectral layout averages them to 0.0. CNN is blind.
+                # MLP multiset is exactly {10, -10, 5, -5, 0, 0, 0, 0}. MLP is blind.
+                if y == 1:
+                    shuffled_features[0], shuffled_features[1] = 10.0, -10.0
+                    shuffled_features[4], shuffled_features[5] = 5.0, -5.0
+                else:
+                    shuffled_features[0], shuffled_features[1] = 10.0, -5.0
+                    shuffled_features[4], shuffled_features[5] = 5.0, -10.0
+
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V17_TRANSFORMER_TRAP:
+                G = nx.cycle_graph(self.N)
+                nx.set_edge_attributes(G, 1.0, "weight")
+
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+
+                f_d = (
+                    10.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                f_b = (
+                    5.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                f_c = (
+                    -5.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+
+                base_features[0] = f_d
+                base_features[3] = f_d
+                base_features[4] = 8.0
+                base_features[5] = -8.0
+                base_features[6] = 2.0
+                base_features[7] = -2.0
+
+                shuffled_features = torch.zeros(self.N)
+
+                if y == 1:
+                    # Class 1: [d, b, c, d, e, f, g, h]
+                    shuffled_features[0] = f_d
+                    shuffled_features[1] = f_b
+                    shuffled_features[2] = f_c
+                    shuffled_features[3] = f_d
+                else:
+                    # Class 0: [d, c, b, d, e, f, g, h] -> inner nodes swapped
+                    shuffled_features[0] = f_d
+                    shuffled_features[1] = f_c
+                    shuffled_features[2] = f_b
+                    shuffled_features[3] = f_d
+
+                # copy the rest of the identical ring
+                shuffled_features[4:] = base_features[4:]
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V18_ANTI_GCN_ISOMORPHISM_TRAP:
+                G = nx.cubical_graph()
+                nx.set_edge_attributes(G, 1.0, "weight")
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+
+                feat_vals = (
+                    torch.tensor([10.0, 10.0, 10.0, 10.0, -10.0, -10.0, -10.0, -10.0])
+                    + base_features
+                )
+
+                if y == 1:
+                    active = [0, 1, 2, 3]
+                    inactive = [4, 5, 6, 7]
+                else:
+                    active = [0, 2, 5, 7]
+                    inactive = [1, 3, 4, 6]
+
+                raw_features = torch.zeros(self.N)
+                for i, n in enumerate(active):
+                    raw_features[n] = feat_vals[i]
+                for i, n in enumerate(inactive):
+                    raw_features[n] = feat_vals[i + 4]
+                base_features = raw_features
+
+            elif self.rule == TopologyRule.V19_SPECTRAL_ISOMORPHISM:
+                G = nx.DiGraph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.5)
+
+                if y == 1:
+                    # Class 1: A single Directed C_8
+                    for i in range(self.N):
+                        G[i][(i + 1) % self.N]["weight"] = 1.0
+                        G[(i + 1) % self.N][i]["weight"] = 0.0
+                else:
+                    # Class 0: Two disjoint Directed C_4 cycles
+                    half = self.N // 2
+                    for i in range(half):
+                        # first C_4
+                        G[i][(i + 1) % half]["weight"] = 1.0
+                        G[(i + 1) % half][i]["weight"] = 0.0
+                        # second C_4
+                        G[i + half][(i + 1) % half + half]["weight"] = 1.0
+                        G[(i + 1) % half + half][i + half]["weight"] = 0.0
+
+                base_features = torch.zeros(self.N)
+                base_features[0] = 10.0
+
+            elif self.rule == TopologyRule.V20_DIRECTED_ECHO:
+                G = nx.DiGraph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.0)
+
+                strong_edges = [
+                    (0, 1),
+                    (0, 7),  # source splits to the twins
+                    (1, 2),
+                    (7, 6),  # twins point to the asymmetric paths
+                    (6, 1),
+                    (
+                        2,
+                        7,
+                    ),  # symmetric cross-links to keep twins identical in undirected view
+                    (2, 3),
+                    (3, 4),
+                    (4, 5),  # path A (long)
+                    (6, 5),  # path B (short)
+                    (3, 1),
+                    (3, 7),
+                    (4, 1),
+                    (4, 7),
+                    (5, 1),
+                    (5, 7),
+                ]
+                for u, v in strong_edges:
+                    G[u][v]["weight"] = 1.0
+
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+
+                # symmetry constraints to protect Gram matrix
+                f_anchor = (
+                    5.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                base_features[2] = f_anchor
+                base_features[6] = f_anchor
+
+                # ensure boundaries are balanced for variance
+                base_features[0] = 1.0
+                base_features[5] = -1.0
+
+                shuffled_features = base_features.clone()
+
+                f_pos = 10.0
+                f_neg = -10.0
+
+                if y == 1:
+                    shuffled_features[1] = f_pos
+                    shuffled_features[7] = f_neg
+                else:
+                    shuffled_features[1] = f_neg
+                    shuffled_features[7] = f_pos
+
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V21_UNDIRECTED_ANCHOR:
+                G = nx.Graph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.0)
+
+                # strong undirected edges (1.0)
+                # Pair A (Identical Twins)
+                G[5][0]["weight"] = 1.0
+                G[0][5]["weight"] = 1.0
+                G[6][0]["weight"] = 1.0
+                G[0][6]["weight"] = 1.0
+                # Pair B (Identical Twins)
+                G[1][7]["weight"] = 1.0
+                G[7][1]["weight"] = 1.0
+                G[2][7]["weight"] = 1.0
+                G[7][2]["weight"] = 1.0
+
+                # weak undirected edges (0.1)
+                # drastically lowers \lambda_2 and \lambda_3 below 1.0, mathematically forcing the CNN spectral layout to ignore the twin difference and collapse them to 1 pixel.
+                weak_edges = [(0, 3), (3, 4), (4, 7)]
+                for u, v in weak_edges:
+                    G[u][v]["weight"] = 0.1
+                    G[v][u]["weight"] = 0.1
+
+                base_features = torch.zeros(self.N)
+
+                # asymmetric anchors
+                # placed exactly 2-hops away from the target pairs so they vanish from the transformer's 1-hop dot products, but remain visible to the GCN
+                f_anchor = (
+                    50.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                base_features[3] = f_anchor
+                base_features[4] = -f_anchor
+
+                shuffled_features = base_features.clone()
+
+                f_pos = 10.0
+                f_neg = -10.0
+
+                # feature swap
+                if y == 1:
+                    shuffled_features[5] = f_pos
+                    shuffled_features[6] = f_neg
+                else:
+                    shuffled_features[1] = f_pos
+                    shuffled_features[2] = f_neg
+
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V22_INFORMATION_BOTTLENECK:
+                G = nx.DiGraph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.0)
+
+                strong_edges = [
+                    (1, 0),
+                    (2, 0),  # twins to boss
+                    (1, 3),
+                    (2, 4),  # twins to handlers
+                    (4, 1),
+                    (
+                        3,
+                        2,
+                    ),  # handlers to twins (CNN Cover-Up -> undirected neighbors {0,3,4})
+                    (3, 5),
+                    (
+                        4,
+                        6,
+                    ),  # handlers to relays (pushes anchor beyond the 2-hop attention horizon)
+                    (5, 7),  # relay server to anchor
+                    (
+                        6,
+                        0,
+                    ),  # relay trash to nowhere (boss) to balance structural degrees
+                ]
+
+                for u, v in strong_edges:
+                    G[u][v]["weight"] = 1.0
+
+                base_features = torch.zeros(self.N)
+
+                # deep anchor
+                f_anchor = (
+                    50.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                base_features[7] = f_anchor
+
+                base_features[0] = 0.0
+                base_features[3] = 0.0
+                base_features[4] = 0.0
+                base_features[5] = 0.0
+                base_features[6] = 0.0
+
+                shuffled_features = base_features.clone()
+
+                f_pos = 10.0
+                f_neg = -10.0
+
+                if y == 1:
+                    # Class 1: +10 routes 1 -> 3 -> 5 -> 7 (Anchor)
+                    shuffled_features[1] = f_pos
+                    shuffled_features[2] = f_neg
+                else:
+                    # Class 0: -10 routes 1 -> 3 -> 5 -> 7 (Anchor)
+                    shuffled_features[1] = f_neg
+                    shuffled_features[2] = f_pos
+
+                base_features = shuffled_features
+                G = nx.DiGraph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.0)
+
+                core_edges = [
+                    (1, 3),
+                    (2, 4),  # twins -> handlers
+                    (4, 1),
+                    (3, 2),  # handlers -> twins
+                    (3, 5),
+                    (4, 6),  # handlers -> relays
+                    (5, 7),
+                    (6, 0),  # relays -> anchor (+50) / void (0.0)
+                ]
+
+                # 3. Generate Stochastic Background (Nodes 8 to N-1)
+                background_nodes = list(range(8, self.N))
+                p_edge = 0.15  # 15% edge density
+
+                for u in background_nodes:
+                    for v in background_nodes:
+                        if u != v:
+                            if (
+                                torch.rand(1, generator=feature_generator).item()
+                                < p_edge
+                            ):
+                                core_edges.append((u, v))
+
+                for u in background_nodes:
+                    # graft incoming from economy to twins
+                    if torch.rand(1, generator=feature_generator).item() < p_edge:
+                        core_edges.append((u, 1))
+                        core_edges.append((u, 2))
+
+                    # graft outgoing from Twins to economy
+                    if torch.rand(1, generator=feature_generator).item() < p_edge:
+                        core_edges.append((1, u))
+                        core_edges.append((2, u))
+
+                for u, v in core_edges:
+                    G[u][v]["weight"] = 1.0
+
+                base_features = torch.zeros(self.N)
+
+                f_anchor = (
+                    50.0
+                    + torch.randn(1, generator=feature_generator).item()
+                    * self.noise_std
+                )
+                base_features[7] = f_anchor
+
+                # populate the random economy with noise
+                for i in range(8, self.N):
+                    base_features[i] = (
+                        torch.randn(1, generator=feature_generator).item()
+                        * self.noise_std
+                    )
+
+                shuffled_features = base_features.clone()
+
+                f_pos = 10.0
+                f_neg = -10.0
+
+                if y == 1:
+                    shuffled_features[1] = f_pos
+                    shuffled_features[2] = f_neg
+                else:
+                    shuffled_features[1] = f_neg
+                    shuffled_features[2] = f_pos
+
+                base_features = shuffled_features
+
+            elif self.rule == TopologyRule.V23_STOCHASTIC_SMURFING:
+                G = nx.DiGraph()
+                G.add_nodes_from(range(self.N))
+
+                for i in range(self.N):
+                    for j in range(self.N):
+                        if i != j:
+                            G.add_edge(i, j, weight=0.0)
+
+                # node roles:
+                # 0, 1: the twins
+                # 2, 3: the handlers (firewalls)
+                # 7: the anchor
+                # 4, 5, 6: the random routing fabric
+
+                core_edges = [
+                    (0, 2),
+                    (1, 3),  # twins point to handlers
+                    (2, 1),
+                    (3, 0),  # handlers point back to opposite twins (CNN Cover-Up)
+                ]
+
+                # 3. generate the random routing fabric
+                fabric_nodes = [4, 5, 6]
+                fabric_edges = []
+                for u in fabric_nodes:
+                    for v in fabric_nodes:
+                        if (
+                            u != v
+                            and torch.rand(1, generator=feature_generator).item() < 0.4
+                        ):
+                            fabric_edges.append((u, v))
+
+                # randomly assign roles within the fabric
+                shuffled_fabric = torch.randperm(
+                    3, generator=feature_generator
+                ).tolist()
+                true_gate = fabric_nodes[shuffled_fabric[0]]
+                false_gate = fabric_nodes[shuffled_fabric[1]]
+
+                # sever all incoming fabric edges to the true gate
+                # guarantees the negative signal (routed to false gate) cannot reach the true gate and anchor.
+                fabric_edges = [(u, v) for (u, v) in fabric_edges if v != true_gate]
+                core_edges.extend(fabric_edges)
+
+                # ensure the true gate reaches the anchor
+                core_edges.append((2, true_gate))
+                core_edges.append((true_gate, 7))
+
+                # ensure the false gate receives signal but doesn't directly reach the anchor
+                core_edges.append((3, false_gate))
+
+                # symmetrical grafting
+                # remove the anchor [7] from the grafting pool
+                for u in fabric_nodes:
+                    # random incoming to twins
+                    if torch.rand(1, generator=feature_generator).item() < 0.3:
+                        core_edges.append((u, 0))
+                        core_edges.append((u, 1))
+
+                for u, v in core_edges:
+                    G[u][v]["weight"] = 1.0
+
+                base_features = (
+                    torch.randn(self.N, generator=feature_generator) * self.noise_std
+                )
+
+                # feature assignment
+                base_features[7] += 100.0
+
+                shuffled_features = base_features.clone()
+
+                f_pos = 30.0
+                f_neg = -30.0
+
+                if y == 1:
+                    # Class 1: +30 routes to Handler A (2) -> True Gate -> Anchor (7)
+                    shuffled_features[0] += f_pos
+                    shuffled_features[1] += f_neg
+                else:
+                    # Class 0: -30 routes to Handler A (2) -> True Gate -> Anchor (7)
+                    shuffled_features[0] += f_neg
+                    shuffled_features[1] += f_pos
+
+                base_features = shuffled_features
 
             if self.edge_rewire_prob > 0.0 or self.edge_dropout_prob > 0.0:
                 topo_generator = torch.Generator().manual_seed(pair_seed + 999)
@@ -1145,7 +1658,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
                         ):
                             G.remove_edge(u, v)
 
-            if self.rule != TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX:
+            if self.rule not in [TopologyRule.V15_MLP_WIN_ISOMORPHIC_INDEX]:
                 mapping = dict(
                     zip(
                         G.nodes(),
@@ -1196,7 +1709,7 @@ def _(Enum, Label, math, mo, np, nx, torch, warnings):
 
     ui_rule = mo.ui.dropdown(
         options={r.value: r for r in TopologyRule},
-        value=TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY.value,
+        value=TopologyRule.V23_STOCHASTIC_SMURFING.value,
         label="Select Interactive Topological Variant:",
     )
 
@@ -1213,16 +1726,16 @@ def _(mo):
 
 
 @app.cell
-def _(mo):
+def _(config, mo):
     ui_samples = mo.ui.slider(
-        start=128,
+        start=32,
         stop=4096,
-        step=128,
+        step=32,
         value=1024,
         label="Joint Train + Val Dataset Size (num_samples)",
     )
     ui_noise = mo.ui.slider(
-        start=0.0, stop=2.0, step=0.05, value=0.15, label="Feature Noise (Std)"
+        start=0.0, stop=100, step=20, value=0, label="Feature Noise (Std)"
     )
     ui_edge_dropout = mo.ui.slider(
         start=0.0, stop=0.2, step=0.01, value=0.0, label="Edge Dropout Prob"
@@ -1241,8 +1754,54 @@ def _(mo):
         start=5, stop=50, step=5, value=20, label="Early Stopping Patience"
     )
 
-    ui_hidden = mo.ui.slider(start=8, stop=256, step=8, value=32, label="Hidden Width")
-    ui_layers = mo.ui.slider(start=1, stop=5, step=1, value=3, label="Hidden Layers")
+    ui_models = mo.ui.multiselect(
+        options=[
+            "GCN",
+            "AltGCN",
+            "MLP",
+            "Transformer",
+            "RNN",
+            "CNN (Spectral)",
+            "CNN (Kamada)",
+            "CNN (No Translation)",
+        ],
+        value=[
+            "GCN",
+            "MLP",
+            "Transformer",
+            "RNN",
+            "CNN (Spectral)",
+            "CNN (Kamada)",
+            "CNN (No Translation)",
+        ],
+        label="Models to Evaluate",
+    )
+
+    ui_config_gcn = mo.ui.multiselect(
+        options=[str(k) for k in config.gcn.sweep.keys()],
+        value=[str(list(config.gcn.sweep.keys())[-1])],
+        label="GCN/AltGCN Configs",
+    )
+    ui_config_mlp = mo.ui.multiselect(
+        options=[str(k) for k in config.mlp.sweep.keys()],
+        value=[str(list(config.mlp.sweep.keys())[-1])],
+        label="MLP Configs",
+    )
+    ui_config_transformer = mo.ui.multiselect(
+        options=[str(k) for k in config.transformer.sweep.keys()],
+        value=[str(list(config.transformer.sweep.keys())[-1])],
+        label="Transformer Configs",
+    )
+    ui_config_rnn = mo.ui.multiselect(
+        options=[str(k) for k in config.rnn.sweep.keys()],
+        value=[str(list(config.rnn.sweep.keys())[-1])],
+        label="RNN Configs",
+    )
+    ui_config_cnn = mo.ui.multiselect(
+        options=[str(k) for k in config.cnn.sweep.keys()],
+        value=[str(list(config.cnn.sweep.keys())[-1])],
+        label="CNN Configs",
+    )
     ui_alt_conv = mo.ui.dropdown(
         options=["GINConv", "SAGEConv", "GATConv", "GraphConv"],
         value="GraphConv",
@@ -1257,7 +1816,7 @@ def _(mo):
             "5e-4": 0.0005,
             "1e-4": 0.0001,
         },
-        value="5e-3",
+        value="1e-3",
         label="Learning Rate",
     )
     ui_wd = mo.ui.dropdown(
@@ -1275,14 +1834,15 @@ def _(mo):
         start=0.0, stop=0.8, step=0.1, value=0.1, label="Dropout Rate"
     )
     ui_batch_size = mo.ui.dropdown(
-        options={"16": 16, "32": 32, "64": 64, "128": 128},
+        options={"8": 8, "16": 16, "32": 32, "64": 64, "128": 128},
         value="32",
         label="Batch Size",
     )
 
     ui_seeds = mo.ui.slider(
-        start=1, stop=10, step=1, value=3, label="Number of Seeds (Averaging)"
+        start=1, stop=10, step=1, value=1, label="Number of Seeds (Averaging)"
     )
+    ui_force_retrain = mo.ui.checkbox(label="Force Retrain (Ignore Cache)")
 
     ui_d = mo.ui.dropdown(
         options={
@@ -1295,10 +1855,18 @@ def _(mo):
     )
 
     ui_train_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.5, label="Train Split Fraction"
+        start=0.1,
+        stop=0.9,
+        step=0.05,
+        value=config.data.train_split,
+        label="Train Split Fraction",
     )
     ui_val_split = mo.ui.slider(
-        start=0.1, stop=0.9, step=0.05, value=0.5, label="Val Split Fraction"
+        start=0.1,
+        stop=0.9,
+        step=0.05,
+        value=config.data.val_split,
+        label="Val Split Fraction",
     )
     ui_test_size = mo.ui.slider(
         start=128, stop=4096, step=128, value=1024, label="Fixed Test Dataset Size"
@@ -1313,29 +1881,36 @@ def _(mo):
             mo.hstack([ui_train_split, ui_val_split]),
             ui_test_size,
             mo.hstack([ui_min_epochs, ui_max_epochs, ui_patience]),
-            ui_hidden,
-            ui_layers,
+            ui_models,
+            mo.hstack([ui_config_gcn, ui_config_mlp, ui_config_transformer]),
+            mo.hstack([ui_config_rnn, ui_config_cnn]),
             ui_alt_conv,
             ui_lr,
             ui_wd,
             ui_dropout,
             ui_batch_size,
             ui_seeds,
+            ui_force_retrain,
         ]
     )
     controls
     return (
         ui_alt_conv,
         ui_batch_size,
+        ui_config_cnn,
+        ui_config_gcn,
+        ui_config_mlp,
+        ui_config_rnn,
+        ui_config_transformer,
         ui_d,
         ui_dropout,
         ui_edge_dropout,
         ui_edge_rewire,
-        ui_hidden,
-        ui_layers,
+        ui_force_retrain,
         ui_lr,
         ui_max_epochs,
         ui_min_epochs,
+        ui_models,
         ui_noise,
         ui_patience,
         ui_samples,
@@ -1349,9 +1924,15 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
+    config,
     generate_gcn_dataset,
+    torch,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_d,
     ui_edge_dropout,
     ui_edge_rewire,
@@ -1371,13 +1952,48 @@ def _(
         seed=42,
     )
 
+    config.data.input_dim = ui_d.value
+
     base_pyg_data = translate_gcn_dataset(
-        "data/_tmp_notebook_raw.pt", "data/_tmp_notebook.pt"
+        "data/_tmp_notebook_raw.pt", "data/_tmp_notebook_gcn.pt"
     )
-    base_mlp_data = translate_mlp_dynamic(
+    base_mlp_data = translate_mlp_example_dataset(
         "data/_tmp_notebook_raw.pt", "data/_tmp_notebook_mlp.pt"
     )
-    return base_mlp_data, base_pyg_data
+    base_cnn_spectral_data = translate_cnn_dataset(
+        "data/_tmp_notebook_raw.pt",
+        "data/_tmp_notebook_cnn_spectral.pt",
+        graphMode="spectral",
+    )
+    base_cnn_kamada_data = translate_cnn_dataset(
+        "data/_tmp_notebook_raw.pt",
+        "data/_tmp_notebook_cnn_kamada.pt",
+        graphMode="kamada",
+    )
+    base_rnn_data = translate_rnn_dataset(
+        "data/_tmp_notebook_raw.pt", "data/_tmp_notebook_rnn.pt"
+    )
+    base_transformer_data = translate_transformer_dataset(
+        "data/_tmp_notebook_raw.pt", "data/_tmp_notebook_transformer.pt"
+    )
+
+    _raw_data = torch.load("data/_tmp_notebook_raw.pt", weights_only=False)
+    _spatial_labeled_raw = [(_item[0], _item[1], Label.SPATIAL) for _item in _raw_data]
+    torch.save(_spatial_labeled_raw, "data/_tmp_notebook_raw_spatial_labeled.pt")
+
+    base_cnn_no_translation_data = translate_cnn_dataset(
+        "data/_tmp_notebook_raw_spatial_labeled.pt",
+        "data/_tmp_notebook_cnn_no_translation.pt",
+    )
+    return (
+        base_cnn_kamada_data,
+        base_cnn_no_translation_data,
+        base_cnn_spectral_data,
+        base_mlp_data,
+        base_pyg_data,
+        base_rnn_data,
+        base_transformer_data,
+    )
 
 
 @app.cell
@@ -1506,7 +2122,9 @@ def _(
     _figs = []
 
     for _data, _title in _plot_items:
-        _fig, (_ax_mat, _ax) = plt.subplots(1, 2, figsize=(14, 6))
+        _fig, ((_ax_mat, _ax_top), (_ax_cnn_kk, _ax_cnn_spec)) = plt.subplots(
+            2, 2, figsize=(14, 12)
+        )
 
         _edges = _data.edge_index.t().tolist()
         _has_weights = hasattr(_data, "edge_weight") and _data.edge_weight is not None
@@ -1521,21 +2139,22 @@ def _(
             _matrix[u, v] = w
 
         _features = _data.x.flatten().tolist()
-        for i in range(N):
-            _matrix[i, i] = _features[i]
+        for _i in range(N):
+            _matrix[_i, _i] = _features[_i]
 
+        # 1. UNIFIED MATRIX VIEW (Top Left)
         _im = _ax_mat.imshow(_matrix, cmap="coolwarm")
         _ax_mat.set_title(f"{_title}\n(Unified Matrix view for MLP)")
         _ax_mat.set_xticks(range(N))
         _ax_mat.set_yticks(range(N))
 
-        for i in range(N):
-            for j in range(N):
-                val = _matrix[i, j]
-                color = "white" if abs(val) > (_matrix.max() * 0.5) else "black"
+        for _i in range(N):
+            for _j in range(N):
+                val = _matrix[_i, _j]
+                color = "white" if abs(val) > (abs(_matrix).max() * 0.5) else "black"
                 _ax_mat.text(
-                    j,
-                    i,
+                    _j,
+                    _i,
                     f"{val:.2f}",
                     ha="center",
                     va="center",
@@ -1545,6 +2164,7 @@ def _(
 
         _fig.colorbar(_im, ax=_ax_mat, fraction=0.046, pad=0.04)
 
+        # 2. GRAPH TOPOLOGY VIEW (Top Right)
         _G_layout = nx.Graph()
         _G_layout.add_nodes_from(_nodes)
 
@@ -1554,10 +2174,8 @@ def _(
 
         for (u, v), w in _edge_dict.items():
             _G_layout.add_edge(u, v, weight=w)
-
             if (u, v) in _processed:
                 continue
-
             if (v, u) in _edge_dict:
                 if math.isclose(w, _edge_dict[(v, u)], rel_tol=1e-2, abs_tol=1e-2):
                     _undirected_edges.append((u, v))
@@ -1621,38 +2239,66 @@ def _(
             )
             _pos = nx.spring_layout(_G_layout, seed=42, k=_k_val)
 
-        # DYNAMIC HUB COLOR IDENTIFICATION LOOP
-
         _is_v12 = ui_rule.value == TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY
+        _is_v23 = ui_rule.value == TopologyRule.V23_STOCHASTIC_SMURFING
 
         _node_colors = []
         for _i in _nodes:
             _val = _features[_i]
             _nbrs = list(_G_layout.neighbors(_i))
 
-            # 1. condition: node feature is close to the mid value (5.0)
-            _is_mid_value = abs(_val - 5.0) < 2.5
-
+            _is_mid_value = abs(_val - 0.0) < 2.5
             _is_hub = False
             if _is_mid_value and len(_nbrs) > 0:
-                # 2. condition: neighbors are exclusively close to 10.0 or close to 0.0
-                _all_high = all(abs(_features[_v] - 10.0) < 2.0 for _v in _nbrs)
-                _all_low = all(abs(_features[_v] - 0.0) < 2.0 for _v in _nbrs)
+                _all_high = all(abs(_features[_v] - 5.0) < 2.0 for _v in _nbrs)
+                _all_low = all(abs(_features[_v] + 5.0) < 2.0 for _v in _nbrs)
                 if _all_high or _all_low:
                     _is_hub = True
 
-            if _is_v12 and _is_hub:
-                # highlight with a prominent color contrasting your dropdown selections
-                _node_colors.append(
-                    "gold" if ui_node_color.value != "gold" else "darkorange"
-                )
+            if _is_v12:
+                if _is_hub:
+                    _node_colors.append(
+                        "gold" if ui_node_color.value != "gold" else "darkorange"
+                    )
+                elif abs(_val - 5.0) < 2.5:
+                    _node_colors.append("royalblue")
+                elif abs(_val - 0.0) < 2.5:
+                    _node_colors.append("gray")
+                else:
+                    _node_colors.append("orangered")
+
+            elif _is_v23:
+                # 1. Anchor (Massive positive signal + noise)
+                if _val > 50.0:
+                    _node_colors.append(
+                        "gold" if ui_node_color.value != "gold" else "darkorange"
+                    )
+                # 2. Positive Twin (Target positive signal + noise)
+                elif 15.0 < _val < 45.0:
+                    _node_colors.append("royalblue")
+                # 3. Negative Twin (Target negative signal + noise)
+                elif -45.0 < _val < -15.0:
+                    _node_colors.append("orangered")
+                # 4. Handlers (Mathematical firewalls, explicitly 0.0 without noise)
+                elif abs(_val) <= 1e-4:
+                    _node_colors.append("plum")
+                # 5. Routing Fabric (Noise around 0.0)
+                else:
+                    _has_anchor_nbr = any(_features[_v] > 50.0 for _v in _nbrs)
+                    if _has_anchor_nbr:
+                        _node_colors.append("mediumseagreen")  # True Gate
+                    else:
+                        _node_colors.append(
+                            "lightgray"
+                        )  # False Gate / Background Fabric
+
             else:
                 _node_colors.append(ui_node_color.value)
 
         nx.draw_networkx_nodes(
             _G_layout,
             _pos,
-            ax=_ax,
+            ax=_ax_top,
             node_color=_node_colors,
             node_size=ui_node_size.value,
         )
@@ -1660,7 +2306,7 @@ def _(
             _G_layout,
             _pos,
             labels=_node_labels,
-            ax=_ax,
+            ax=_ax_top,
             font_size=9,
             font_weight="bold",
         )
@@ -1672,7 +2318,7 @@ def _(
             nx.draw_networkx_edges(
                 _G_un,
                 _pos,
-                ax=_ax,
+                ax=_ax_top,
                 edge_color=ui_edge_color.value,
                 width=ui_edge_width.value,
             )
@@ -1684,7 +2330,7 @@ def _(
             nx.draw_networkx_edges(
                 _G_dir,
                 _pos,
-                ax=_ax,
+                ax=_ax_top,
                 edge_color=ui_edge_color.value,
                 width=ui_edge_width.value,
                 arrows=True,
@@ -1700,7 +2346,6 @@ def _(
                 _edge_labels_dict[(u, v)] = f"{_edge_dict[(u, v)]:.1f}"
             for u, v in _directed_edges:
                 _edge_labels_dict[(u, v)] = f"{_edge_dict[(u, v)]:.1f}"
-
             nx.draw_networkx_edge_labels(
                 _G_layout,
                 _pos,
@@ -1708,11 +2353,94 @@ def _(
                 font_color="darkred",
                 font_size=8,
                 label_pos=0.5,
-                ax=_ax,
+                ax=_ax_top,
             )
 
-        _ax.set_title(f"{_title}\n(Graph Topology)")
-        _ax.axis("off")
+        _ax_top.set_title(f"{_title}\n(Graph Topology)")
+        _ax_top.axis("off")
+
+        _G_clean = _G_layout.copy()
+        _G_clean.remove_edges_from(nx.selfloop_edges(_G_clean))
+
+        _grid_size = 8
+        _half = (_grid_size - 1) / 2.0
+        _margin = 0.5
+
+        # 3. CNN INPUT VIEW: KAMADA KAWAI (Bottom Left)
+        try:
+            # Kamada Kawai can fail on disconnected graphs
+            _pos_kk = nx.kamada_kawai_layout(
+                _G_clean, scale=_half - _margin, center=[_half, _half]
+            )
+        except Exception:
+            _pos_kk = nx.spring_layout(
+                _G_clean, scale=_half - _margin, center=[_half, _half], seed=42
+            )
+
+        _img_kk = np.zeros((_grid_size, _grid_size))
+        for _n, _p in _pos_kk.items():
+            _gx = int(round(max(0, min(_grid_size - 1, _p[0]))))
+            _gy = int(round(max(0, min(_grid_size - 1, _p[1]))))
+            _img_kk[_gy, _gx] += _features[_n]
+
+        _im_kk = _ax_cnn_kk.imshow(_img_kk, cmap="coolwarm")
+        _ax_cnn_kk.set_title("Translated CNN Input (Kamada Kawai layout)")
+        _ax_cnn_kk.set_xticks(range(_grid_size))
+        _ax_cnn_kk.set_yticks(range(_grid_size))
+
+        for _r in range(_grid_size):
+            for _c in range(_grid_size):
+                val = _img_kk[_r, _c]
+                if abs(val) > 1e-4:
+                    color = (
+                        "white" if abs(val) > (abs(_img_kk).max() * 0.5) else "black"
+                    )
+                    _ax_cnn_kk.text(
+                        _c,
+                        _r,
+                        f"{val:.1f}",
+                        ha="center",
+                        va="center",
+                        color=color,
+                        fontsize=8,
+                    )
+
+        _fig.colorbar(_im_kk, ax=_ax_cnn_kk, fraction=0.046, pad=0.04)
+
+        # 4. CNN INPUT VIEW: SPECTRAL (Bottom Right)
+        _pos_spec = nx.spectral_layout(
+            _G_clean, scale=_half - _margin, center=[_half, _half]
+        )
+        _img_spec = np.zeros((_grid_size, _grid_size))
+        for _n, _p in _pos_spec.items():
+            _gx = int(round(max(0, min(_grid_size - 1, _p[0]))))
+            _gy = int(round(max(0, min(_grid_size - 1, _p[1]))))
+            _img_spec[_gy, _gx] += _features[_n]
+
+        _im_spec = _ax_cnn_spec.imshow(_img_spec, cmap="coolwarm")
+        _ax_cnn_spec.set_title("Translated CNN Input (Spectral layout)")
+        _ax_cnn_spec.set_xticks(range(_grid_size))
+        _ax_cnn_spec.set_yticks(range(_grid_size))
+
+        for _r in range(_grid_size):
+            for _c in range(_grid_size):
+                val = _img_spec[_r, _c]
+                if abs(val) > 1e-4:
+                    color = (
+                        "white" if abs(val) > (abs(_img_spec).max() * 0.5) else "black"
+                    )
+                    _ax_cnn_spec.text(
+                        _c,
+                        _r,
+                        f"{val:.1f}",
+                        ha="center",
+                        va="center",
+                        color=color,
+                        fontsize=8,
+                    )
+
+        _fig.colorbar(_im_spec, ax=_ax_cnn_spec, fraction=0.046, pad=0.04)
+
         _fig.tight_layout()
         _figs.append(_fig)
 
@@ -1723,6 +2451,9 @@ def _(
 
 @app.cell
 def _(
+    ArchetypeModel,
+    CNN,
+    EarlyStopping,
     F,
     GATConv,
     GCN,
@@ -1730,17 +2461,36 @@ def _(
     GraphConv,
     MLP,
     PyGDataLoader,
+    RNN,
     SAGEConv,
     StdDataLoader,
-    copy,
+    Transformer,
+    config,
     global_add_pool,
+    hashlib,
+    json,
     mo,
     nn,
+    os,
+    pl,
     torch,
+    ui_force_retrain,
 ):
-    class AltGCN(nn.Module):
-        def __init__(self, node_dim, hidden_dims, conv_type="GINConv", dropout=0.0):
-            super().__init__()
+    class AltGCN(ArchetypeModel):
+        def __init__(
+            self,
+            node_dim,
+            hidden_dims,
+            conv_type="GINConv",
+            dropout=0.0,
+            learning_rate=1e-3,
+            weight_decay=1e-2,
+        ):
+            super().__init__(
+                learning_rate=learning_rate,
+                weight_decay=weight_decay,
+                task_type="classification",
+            )
             self.layers = nn.ModuleList()
             self.norms = nn.ModuleList()
             self.conv_type = conv_type
@@ -1776,6 +2526,36 @@ def _(
             self.dropout = nn.Dropout(dropout)
             self.classifier = nn.Linear(hidden_dims[-1], 1)
 
+        def _shared_step(self, batch, stage: str) -> torch.Tensor:
+            x = batch.x
+            edge_index = batch.edge_index
+            batch_idx = batch.batch
+            y = batch.y.float().view(-1, 1)
+            edge_weight = getattr(batch, "edge_weight", None)
+            logits = self(x, edge_index, edge_weight, batch_idx)
+            loss = F.binary_cross_entropy_with_logits(logits, y)
+            preds = torch.sigmoid(logits)
+            metric_fn = getattr(self, f"{stage}_metric")
+            metric_val = metric_fn(preds, y)
+            batch_size = y.size(0)
+            self.log(
+                f"{stage}_loss",
+                loss,
+                on_step=False,
+                on_epoch=True,
+                prog_bar=stage != "train",
+                batch_size=batch_size,
+            )
+            self.log(
+                f"{stage}_metric",
+                metric_val,
+                on_step=False,
+                on_epoch=True,
+                prog_bar=True,
+                batch_size=batch_size,
+            )
+            return loss
+
         def forward(self, x, edge_index, edge_weight, batch):
             for layer, norm in zip(self.layers, self.norms):
                 # route edge weights appropriately based on conv type
@@ -1798,15 +2578,14 @@ def _(
 
     def train_and_evaluate(
         dataset,
-        hidden_width,
-        layers,
+        _target_params,
         max_epochs,
         min_epochs,
         patience,
         lr,
         wd,
-        train_split=0.50,
-        val_split=0.50,
+        train_split=0.80,
+        val_split=0.20,
         test_size=1024,
         num_samples=1024,
         seed=42,
@@ -1827,6 +2606,41 @@ def _(
         test_data = dataset[:test_size]
         train_val_data = dataset[test_size : test_size + num_samples]
 
+        if model_type in ["gcn", "alt"]:
+            data_checksum = float(test_data[0].x.sum() + test_data[0].edge_index.sum())
+        else:
+            data_checksum = float(test_data[0][0].sum())
+
+        cache_dict = {
+            "model_type": model_type,
+            "target_params": _target_params,
+            "max_epochs": max_epochs,
+            "min_epochs": min_epochs,
+            "patience": patience,
+            "lr": lr,
+            "wd": wd,
+            "train_split": train_split,
+            "val_split": val_split,
+            "test_size": test_size,
+            "num_samples": num_samples,
+            "seed": seed,
+            "alt_conv": alt_conv if model_type == "alt" else None,
+            "d": d,
+            "dropout": dropout,
+            "batch_size": batch_size,
+            "data_checksum": data_checksum,
+        }
+
+        cache_key = hashlib.sha256(
+            json.dumps(cache_dict, sort_keys=True).encode()
+        ).hexdigest()
+        cache_dir = "data/.results_cache"
+        os.makedirs(cache_dir, exist_ok=True)
+        cache_path = os.path.join(cache_dir, f"nb_{cache_key}.pt")
+
+        if not ui_force_retrain.value and os.path.exists(cache_path):
+            return torch.load(cache_path, weights_only=False)
+
         total_split = train_split + val_split
         train_ratio = train_split / total_split
 
@@ -1843,180 +2657,166 @@ def _(
         )
 
         torch.manual_seed(seed)
-        hidden_dims = [hidden_width] * layers
 
-        if model_type == "gcn":
+        if model_type in ["gcn", "alt"]:
             train_loader = PyGDataLoader(
                 train_data, batch_size=batch_size, shuffle=True
             )
             val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
             test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
-            model = GCN(
-                node_dim=1,
-                hidden_dims=hidden_dims,
-                learning_rate=lr,
-                weight_decay=wd,
-                dropout=dropout,
-            )
-        elif model_type == "alt":
-            train_loader = PyGDataLoader(
-                train_data, batch_size=batch_size, shuffle=True
-            )
-            val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
-            test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
-            model = AltGCN(
-                node_dim=1,
-                hidden_dims=hidden_dims,
-                conv_type=alt_conv,
-                dropout=dropout,
-            )
         else:
             train_loader = StdDataLoader(
                 train_data, batch_size=batch_size, shuffle=True
             )
             val_loader = StdDataLoader(val_data, batch_size=batch_size, shuffle=False)
             test_loader = StdDataLoader(test_data, batch_size=batch_size, shuffle=False)
-            model = MLP(
-                input_dim=d,
-                hidden_dims=hidden_dims,
+
+        if model_type == "gcn":
+            hyperparams = config.gcn.sweep[_target_params]
+            model = GCN(
+                node_dim=1,
+                hidden_dims=hyperparams.hidden_dims,
                 learning_rate=lr,
                 weight_decay=wd,
                 dropout=dropout,
             )
+        elif model_type == "alt":
+            hyperparams = config.gcn.sweep[_target_params]
+            model = AltGCN(
+                node_dim=1,
+                hidden_dims=hyperparams.hidden_dims,
+                conv_type=alt_conv,
+                dropout=dropout,
+                learning_rate=lr,
+                weight_decay=wd,
+            )
+        elif model_type == "mlp":
+            hyperparams = config.mlp.sweep[_target_params]
+            model = MLP(
+                input_dim=d,
+                hidden_dims=hyperparams.hidden_dims,
+                learning_rate=lr,
+                weight_decay=wd,
+                dropout=dropout,
+            )
+        elif model_type in ("cnn", "cnn_spectral", "cnn_kamada", "cnn_no_translation"):
+            hyperparams = config.cnn.sweep[_target_params]
+            model = CNN(
+                in_channels=1,
+                hidden_dims=hyperparams.hidden_dims,
+                learning_rate=lr,
+                weight_decay=wd,
+                dropout=dropout,
+            )
+        elif model_type == "rnn":
+            hyperparams = config.rnn.sweep[_target_params]
+            model = RNN(
+                input_dim=d,
+                hidden_dim=hyperparams.hidden_dim,
+                num_layers=hyperparams.num_layers,
+                learning_rate=lr,
+                weight_decay=wd,
+                dropout=dropout,
+                archetype="relational",
+            )
+        elif model_type == "transformer":
+            hyperparams = config.transformer.sweep[_target_params]
+            model = Transformer(
+                input_dim=d,
+                n_tokens=int(d**0.5),
+                d_model=hyperparams.d_model,
+                n_heads=hyperparams.n_heads,
+                n_layers=hyperparams.n_layers,
+                dim_feedforward=hyperparams.dim_feedforward,
+                learning_rate=lr,
+                weight_decay=wd,
+                dropout=dropout,
+            )
+        else:
+            raise ValueError(f"Unknown model_type: {model_type}")
 
-        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
-        history = {"loss": [], "val_loss": [], "val_acc": []}
         num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-        best_val_loss = float("inf")
-        best_model_state = None
-        patience_counter = 0
+        class MarimoProgressCallback(pl.Callback):
+            def __init__(self, bar, max_epochs):
+                self.bar = bar
+                self.max_epochs = max_epochs
+                self.history = {"loss": [], "val_loss": [], "val_acc": []}
+                self.best_val_loss = float("inf")
+                self.best_model_state = None
+
+            def on_train_epoch_end(self, trainer, pl_module):
+                loss = trainer.callback_metrics.get("train_loss")
+                if loss is not None:
+                    self.history["loss"].append(loss.item())
+
+            def on_validation_epoch_end(self, trainer, pl_module):
+                if trainer.sanity_checking:
+                    return
+                val_loss = trainer.callback_metrics.get("val_loss")
+                val_acc = trainer.callback_metrics.get("val_metric")
+                if val_loss is not None:
+                    v_loss = val_loss.item()
+                    self.history["val_loss"].append(v_loss)
+                    if v_loss < self.best_val_loss:
+                        self.best_val_loss = v_loss
+                        import copy
+
+                        self.best_model_state = copy.deepcopy(pl_module.state_dict())
+                else:
+                    v_loss = 0.0
+
+                if val_acc is not None:
+                    v_acc = val_acc.item()
+                    self.history["val_acc"].append(v_acc)
+                else:
+                    v_acc = 0.0
+
+                epoch = trainer.current_epoch + 1
+                self.bar.update(
+                    increment=1,
+                    subtitle=f"Epoch {epoch}/{self.max_epochs} | Val Loss: {v_loss:.4f} | Val Acc: {v_acc:.4f}",
+                )
 
         with mo.status.progress_bar(
             total=max_epochs,
             title=f"Training {model_type.upper()} ({num_params:,} params)",
             subtitle="Initializing...",
         ) as bar:
-            for epoch in range(max_epochs):
-                model.train()
-                epoch_loss = 0
+            marimo_cb = MarimoProgressCallback(bar, max_epochs)
 
-                for batch in train_loader:
-                    optimizer.zero_grad()
-                    if model_type == "gcn":
-                        edge_weight = getattr(batch, "edge_weight", None)
-                        logits = model(
-                            batch.x, batch.edge_index, edge_weight, batch.batch
-                        )
-                        y_true = batch.y.float().view(-1, 1)
-                    elif model_type == "alt":
-                        edge_weight = getattr(batch, "edge_weight", None)
-                        logits = model(
-                            batch.x, batch.edge_index, edge_weight, batch.batch
-                        )
-                        y_true = batch.y.float().view(-1, 1)
-                    else:
-                        x_batch, y_batch = batch
-                        logits = model(x_batch)
-                        y_true = y_batch.float().view(-1, 1)
+            trainer = pl.Trainer(
+                max_epochs=max_epochs,
+                min_epochs=min_epochs,
+                enable_progress_bar=False,
+                enable_model_summary=False,
+                logger=False,
+                enable_checkpointing=False,
+                accelerator="cpu",
+                num_sanity_val_steps=0,
+                callbacks=[
+                    marimo_cb,
+                    EarlyStopping(
+                        monitor="val_loss",
+                        patience=patience,
+                        min_delta=1e-4,
+                        mode="min",
+                    ),
+                ],
+            )
+            trainer.fit(
+                model, train_dataloaders=train_loader, val_dataloaders=val_loader
+            )
 
-                    loss = F.binary_cross_entropy_with_logits(logits, y_true)
-                    loss.backward()
-                    optimizer.step()
-                    epoch_loss += loss.item()
+            if marimo_cb.best_model_state is not None:
+                model.load_state_dict(marimo_cb.best_model_state)
 
-                history["loss"].append(epoch_loss / len(train_loader))
+            test_metrics = trainer.test(model, dataloaders=test_loader, verbose=False)
+            test_acc = test_metrics[0].get("test_metric", 0.0) if test_metrics else 0.0
 
-                model.eval()
-                val_loss = 0
-                all_preds, all_labels = [], []
-                with torch.no_grad():
-                    for batch in val_loader:
-                        if model_type == "gcn":
-                            edge_weight = getattr(batch, "edge_weight", None)
-                            logits = model(
-                                batch.x, batch.edge_index, edge_weight, batch.batch
-                            )
-                        elif model_type == "alt":
-                            edge_weight = getattr(batch, "edge_weight", None)
-                            logits = model(
-                                batch.x, batch.edge_index, edge_weight, batch.batch
-                            )
-                        else:
-                            logits = model(batch[0])
-
-                        y_true = (
-                            (batch.y if model_type != "mlp" else batch[1])
-                            .float()
-                            .view(-1, 1)
-                        )
-
-                        batch_val_loss = F.binary_cross_entropy_with_logits(
-                            logits, y_true
-                        )
-                        val_loss += batch_val_loss.item()
-
-                        preds = (torch.sigmoid(logits) > 0.5).float()
-                        all_preds.append(preds)
-                        all_labels.append(y_true)
-
-                avg_val_loss = val_loss / len(val_loader)
-                history["val_loss"].append(avg_val_loss)
-
-                _all_preds_cat = torch.cat(all_preds).cpu().numpy()
-                _all_labels_cat = torch.cat(all_labels).cpu().numpy()
-                _acc = (_all_preds_cat == _all_labels_cat).mean()
-                history["val_acc"].append(_acc)
-
-                bar.update(
-                    increment=1,
-                    subtitle=f"Epoch {epoch + 1}/{max_epochs} | Val Loss: {avg_val_loss:.4f} | Val Acc: {_acc:.4f}",
-                )
-
-                min_delta = 1e-4
-
-                if avg_val_loss < (best_val_loss - min_delta):
-                    best_val_loss = avg_val_loss
-                    best_model_state = copy.deepcopy(model.state_dict())
-                    patience_counter = 0
-                else:
-                    if (epoch + 1) >= min_epochs:
-                        patience_counter += 1
-
-                if patience_counter >= patience:
-                    bar.update(
-                        subtitle=f"Early stopping triggered at epoch {epoch + 1}! Best Val Loss: {best_val_loss:.4f}"
-                    )
-                    break
-
-        if best_model_state is not None:
-            model.load_state_dict(best_model_state)
-
-        model.eval()
-        test_preds, test_labels = [], []
-        with torch.no_grad():
-            for batch in test_loader:
-                if model_type == "gcn":
-                    edge_weight = getattr(batch, "edge_weight", None)
-                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-                elif model_type == "alt":
-                    edge_weight = getattr(batch, "edge_weight", None)
-                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-                else:
-                    logits = model(batch[0])
-
-                y_true = (
-                    (batch.y if model_type != "mlp" else batch[1]).float().view(-1, 1)
-                )
-                preds = (torch.sigmoid(logits) > 0.5).float()
-                test_preds.append(preds)
-                test_labels.append(y_true)
-
-        _test_preds_cat = torch.cat(test_preds).cpu().numpy()
-        _test_labels_cat = torch.cat(test_labels).cpu().numpy()
-        test_acc = (_test_preds_cat == _test_labels_cat).mean()
-
-        return history, num_params, test_acc
+        results = (marimo_cb.history, num_params, test_acc)
+        torch.save(results, cache_path)
+        return results
 
     return (train_and_evaluate,)
 
@@ -2110,18 +2910,27 @@ def _(mo):
 
 @app.cell
 def _(
+    base_cnn_kamada_data,
+    base_cnn_no_translation_data,
+    base_cnn_spectral_data,
     base_mlp_data,
     base_pyg_data,
+    base_rnn_data,
+    base_transformer_data,
     train_and_evaluate,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_patience,
     ui_samples,
     ui_test_size,
@@ -2129,143 +2938,143 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    gcn_history, gcn_params, gcn_test = train_and_evaluate(
-        base_pyg_data,
-        hidden_width=ui_hidden.value,
-        layers=ui_layers.value,
-        max_epochs=ui_max_epochs.value,
-        min_epochs=ui_min_epochs.value,
-        patience=ui_patience.value,
-        lr=ui_lr.value,
-        wd=ui_wd.value,
-        train_split=ui_train_split.value,
-        val_split=ui_val_split.value,
-        test_size=ui_test_size.value,
-        num_samples=ui_samples.value,
-        model_type="gcn",
-        alt_conv=ui_alt_conv.value,
-        d=ui_d.value,
-        seed=42,
-        dropout=ui_dropout.value,
-        batch_size=ui_batch_size.value,
-    )
-    alt_history, alt_params, alt_test = train_and_evaluate(
-        base_pyg_data,
-        hidden_width=ui_hidden.value,
-        layers=ui_layers.value,
-        max_epochs=ui_max_epochs.value,
-        min_epochs=ui_min_epochs.value,
-        patience=ui_patience.value,
-        lr=ui_lr.value,
-        wd=ui_wd.value,
-        train_split=ui_train_split.value,
-        val_split=ui_val_split.value,
-        test_size=ui_test_size.value,
-        num_samples=ui_samples.value,
-        model_type="alt",
-        alt_conv=ui_alt_conv.value,
-        d=ui_d.value,
-        seed=42,
-        dropout=ui_dropout.value,
-        batch_size=ui_batch_size.value,
-    )
-    mlp_history, mlp_params, mlp_test = train_and_evaluate(
-        base_mlp_data,
-        hidden_width=ui_hidden.value,
-        layers=ui_layers.value,
-        max_epochs=ui_max_epochs.value,
-        min_epochs=ui_min_epochs.value,
-        patience=ui_patience.value,
-        lr=ui_lr.value,
-        wd=ui_wd.value,
-        train_split=ui_train_split.value,
-        val_split=ui_val_split.value,
-        test_size=ui_test_size.value,
-        num_samples=ui_samples.value,
-        model_type="mlp",
-        alt_conv=ui_alt_conv.value,
-        d=ui_d.value,
-        seed=42,
-        dropout=ui_dropout.value,
-        batch_size=ui_batch_size.value,
-    )
-    return (
-        alt_history,
-        alt_params,
-        gcn_history,
-        gcn_params,
-        mlp_history,
-        mlp_params,
-    )
+    baseline_results = []
+
+    def _get_configs_and_data(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, base_pyg_data, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, base_pyg_data, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, base_mlp_data, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, base_transformer_data, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, base_rnn_data, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, base_cnn_spectral_data, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, base_cnn_kamada_data, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return (
+                ui_config_cnn.value,
+                base_cnn_no_translation_data,
+                "cnn_no_translation",
+            )
+        return [], None, None
+
+    for _model_name in ui_models.value:
+        _configs, _data, _m_type = _get_configs_and_data(_model_name)
+        for _target_params in _configs:
+            _target_params = int(_target_params)
+            history, params, test_loss = train_and_evaluate(
+                dataset=_data,
+                _target_params=_target_params,
+                max_epochs=ui_max_epochs.value,
+                min_epochs=ui_min_epochs.value,
+                patience=ui_patience.value,
+                lr=ui_lr.value,
+                wd=ui_wd.value,
+                train_split=ui_train_split.value,
+                val_split=ui_val_split.value,
+                test_size=ui_test_size.value,
+                num_samples=ui_samples.value,
+                model_type=_m_type,
+                alt_conv=ui_alt_conv.value,
+                d=ui_d.value,
+                seed=42,
+                dropout=ui_dropout.value,
+                batch_size=ui_batch_size.value,
+            )
+            baseline_results.append(
+                {
+                    "_model_name": _model_name,
+                    "_target_params": _target_params,
+                    "history": history,
+                    "params": params,
+                    "test_loss": test_loss,
+                }
+            )
+    return (baseline_results,)
 
 
 @app.cell
-def _(
-    alt_history,
-    alt_params,
-    gcn_history,
-    gcn_params,
-    mlp_history,
-    mlp_params,
-    plt,
-    ui_alt_conv,
-):
-    _fig, (_ax1, _ax2, _ax3) = plt.subplots(1, 3, figsize=(18, 5))
+def _(baseline_results, plt, ui_alt_conv):
+    num_plots = len(baseline_results)
+    if num_plots == 0:
+        _fig, _ax = plt.subplots()
+    else:
+        cols = min(3, num_plots)
+        rows = (num_plots + cols - 1) // cols
+        _fig, axes = plt.subplots(rows, cols, figsize=(6 * cols, 5 * rows))
 
-    for _ax, _hist, _params, _title, _color in [
-        (_ax1, gcn_history, gcn_params, "GCN", "purple"),
-        (_ax2, alt_history, alt_params, ui_alt_conv.value, "teal"),
-        (_ax3, mlp_history, mlp_params, "MLP", "gray"),
-    ]:
-        _actual_epochs = len(_hist["loss"])
-        _epochs_range = range(1, _actual_epochs + 1)
+        if num_plots == 1:
+            axes = [axes]
+        else:
+            axes = axes.flatten()
 
-        # Plot 1: Training Loss (Solid Line)
-        _ax.plot(
-            _epochs_range,
-            _hist["loss"],
-            marker="o",
-            label="Train Loss",
-            color=_color,
-            alpha=0.4,
-        )
+        _colors = {
+            "GCN": "purple",
+            "AltGCN": "teal",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Spectral)": "red",
+            "CNN (Kamada)": "darkred",
+            "CNN (No Translation)": "brown",
+        }
 
-        # Plot 2: Validation Loss (Dashed Line, Darker)
-        _ax.plot(
-            _epochs_range,
-            _hist["val_loss"],
-            marker="x",
-            linestyle="--",
-            label="Val Loss",
-            color=_color,
-            alpha=0.9,
-        )
+        for idx, _res in enumerate(baseline_results):
+            _ax = axes[idx]
+            _hist = _res["history"]
+            _params = _res["params"]
+            _model_name = _res["_model_name"]
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _color = _colors.get(_model_name, "black")
 
-        _ax.set_xlabel("Epochs")
-        _ax.set_ylabel("BCE Loss", color=_color)
+            _actual_epochs = len(_hist["loss"])
+            _epochs_range = range(1, _actual_epochs + 1)
 
-        # Plot 3: Validation Accuracy (Right Y-Axis)
-        _ax_twin = _ax.twinx()
-        _ax_twin.plot(
-            _epochs_range,
-            _hist["val_acc"],
-            marker="s",
-            label="Val Acc",
-            color="green",
-        )
-        _ax_twin.set_ylabel("Validation Accuracy")
-        _ax_twin.set_ylim(0, 1.05)
+            _ax.plot(
+                _epochs_range,
+                _hist["loss"],
+                marker="o",
+                label="Train Loss",
+                color=_color,
+                alpha=0.4,
+            )
+            _ax.plot(
+                _epochs_range,
+                _hist["val_loss"],
+                marker="x",
+                linestyle="--",
+                label="Val Loss",
+                color=_color,
+                alpha=0.9,
+            )
 
-        _ax.set_title(
-            f"{_title} ({_params:,} Params)\nStopped at Epoch {_actual_epochs}"
-        )
+            _ax.set_xlabel("Epochs")
+            _ax.set_ylabel("BCE Loss", color=_color)
 
-        lines_1, labels_1 = _ax.get_legend_handles_labels()
-        lines_2, labels_2 = _ax_twin.get_legend_handles_labels()
+            _ax_twin = _ax.twinx()
+            _ax_twin.plot(
+                _epochs_range,
+                _hist["val_acc"],
+                marker="s",
+                label="Val Acc",
+                color="green",
+            )
+            _ax_twin.set_ylabel("Validation Accuracy")
+            _ax_twin.set_ylim(0, 1.05)
 
-        _ax_twin.legend(lines_1 + lines_2, labels_1 + labels_2, loc="right")
+            _ax.set_title(
+                f"{_title} ({_params:,} Params)\nTarget: {_res['_target_params']} | Stopped at {_actual_epochs} Ep"
+            )
 
-    _fig.tight_layout()
+        for idx in range(num_plots, len(axes)):
+            axes[idx].axis("off")
+
+        plt.tight_layout()
     _fig
     return
 
@@ -2280,23 +3089,32 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
     ui_edge_dropout,
     ui_edge_rewire,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_noise,
     ui_patience,
     ui_rule,
@@ -2308,186 +3126,163 @@ def _(
 ):
     size_sweep_vals = [32, 64, 128, 256, 512, 1024, 2048, 4096]
     max_sweep_samples = max(size_sweep_vals)
-    size_acc_gcn_mean, size_acc_gcn_std = [], []
-    size_acc_alt_mean, size_acc_alt_std = [], []
-    size_acc_mlp_mean, size_acc_mlp_std = [], []
 
-    _metrics_gcn = {s: [] for s in size_sweep_vals}
-    _metrics_alt = {s: [] for s in size_sweep_vals}
-    _metrics_mlp = {s: [] for s in size_sweep_vals}
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
 
-    _total_models = len(size_sweep_vals) * ui_seeds.value * 3
+    _total_models = (
+        len(size_sweep_vals)
+        * ui_seeds.value
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+    )
     _models_done = 0
+
+    de_results = {}
 
     with mo.status.progress_bar(
         total=_total_models, title="Data Efficiency Sweep", subtitle="0 models trained"
     ) as _main_bar:
-        for _seed_idx in range(ui_seeds.value):
-            _curr_seed = 42 + _seed_idx
-
-            generate_gcn_dataset(
-                rule=ui_rule.value,
-                num_samples=max_sweep_samples + ui_test_size.value,
-                save_path=f"data/_tmp_s_{_curr_seed}.pt",
-                noise_std=ui_noise.value,
-                edge_dropout_prob=ui_edge_dropout.value,
-                edge_rewire_prob=ui_edge_rewire.value,
-                d=ui_d.value,
-                seed=_curr_seed,
-            )
-
-            _pyg_data = translate_gcn_dataset(
-                f"data/_tmp_s_{_curr_seed}.pt", f"data/_t_pyg_{_curr_seed}.pt"
-            )
-            _mlp_data = translate_mlp_dynamic(
-                f"data/_tmp_s_{_curr_seed}.pt", f"data/_t_mlp_{_curr_seed}.pt"
-            )
+        for _model_name in ui_models.value:
+            de_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            _configs, _m_type = _get_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
 
             for _s in size_sweep_vals:
-                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=_s,
-                    model_type="gcn",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-                _halt, _params_alt, _test_alt = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=_s,
-                    model_type="alt",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=_s,
-                    model_type="mlp",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+                    generate_gcn_dataset(
+                        rule=ui_rule.value,
+                        num_samples=max_sweep_samples + ui_test_size.value,
+                        save_path=f"data/_tmp_s_{_curr_seed}.pt",
+                        noise_std=ui_noise.value,
+                        edge_dropout_prob=ui_edge_dropout.value,
+                        edge_rewire_prob=ui_edge_rewire.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                    )
 
-                _metrics_gcn[_s].append(_test_gcn)
-                _metrics_alt[_s].append(_test_alt)
-                _metrics_mlp[_s].append(_test_mlp)
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_pyg_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_mlp_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_cnn_spectral_{_curr_seed}.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_cnn_kamada_{_curr_seed}.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "cnn_no_translation":
+                        _raw_data = torch.load(
+                            f"data/_tmp_s_{_curr_seed}.pt", weights_only=False
+                        )
+                        _spatial_raw = [
+                            (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                        ]
+                        torch.save(_spatial_raw, f"data/_tmp_s_spatial_{_curr_seed}.pt")
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_s_spatial_{_curr_seed}.pt",
+                            f"data/_t_cnn_no_trans_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_rnn_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            f"data/_tmp_s_{_curr_seed}.pt",
+                            f"data/_t_transformer_{_curr_seed}.pt",
+                        )
 
-    for _s in size_sweep_vals:
-        size_acc_gcn_mean.append(np.mean(_metrics_gcn[_s]))
-        size_acc_gcn_std.append(np.std(_metrics_gcn[_s]))
-        size_acc_alt_mean.append(np.mean(_metrics_alt[_s]))
-        size_acc_alt_std.append(np.std(_metrics_alt[_s]))
-        size_acc_mlp_mean.append(np.mean(_metrics_mlp[_s]))
-        size_acc_mlp_std.append(np.std(_metrics_mlp[_s]))
-    return (
-        size_acc_alt_mean,
-        size_acc_alt_std,
-        size_acc_gcn_mean,
-        size_acc_gcn_std,
-        size_acc_mlp_mean,
-        size_acc_mlp_std,
-        size_sweep_vals,
-    )
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=_s,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=42,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+                de_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                de_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+    return de_results, size_sweep_vals
 
 
 @app.cell
-def _(
-    np,
-    plt,
-    size_acc_alt_mean,
-    size_acc_alt_std,
-    size_acc_gcn_mean,
-    size_acc_gcn_std,
-    size_acc_mlp_mean,
-    size_acc_mlp_std,
-    size_sweep_vals,
-    ui_alt_conv,
-):
-    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
+def _(de_results, np, plt, size_sweep_vals, ui_alt_conv):
+    _fig, _ax1 = plt.subplots(figsize=(10, 6))
 
-    _x = np.array(size_sweep_vals)
+    _colors = {
+        "GCN": "purple",
+        "AltGCN": "teal",
+        "MLP": "gray",
+        "Transformer": "blue",
+        "RNN": "orange",
+        "CNN (Spectral)": "red",
+        "CNN (Kamada)": "darkred",
+        "CNN (No Translation)": "brown",
+    }
 
-    _m_gcn, _s_gcn = np.array(size_acc_gcn_mean), np.array(size_acc_gcn_std)
-    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
-        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
-        color="purple",
-        alpha=0.2,
-    )
+    for _model_name, _res in de_results.items():
+        _x = np.array(size_sweep_vals)
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
 
-    _m_alt, _s_alt = np.array(size_acc_alt_mean), np.array(size_acc_alt_std)
-    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_alt - _s_alt, 0.0, 1.0),
-        np.clip(_m_alt + _s_alt, 0.0, 1.0),
-        color="teal",
-        alpha=0.2,
-    )
-
-    _m_mlp, _s_mlp = np.array(size_acc_mlp_mean), np.array(size_acc_mlp_std)
-    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
-        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
-        color="gray",
-        alpha=0.2,
-    )
+        _ax1.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax1.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
 
     _ax1.set_title("Data Efficiency: Accuracy")
     _ax1.set_xlabel("Sample Size")
@@ -2512,164 +3307,161 @@ def _(mo):
 
 @app.cell
 def _(
+    base_cnn_kamada_data,
+    base_cnn_no_translation_data,
+    base_cnn_spectral_data,
     base_mlp_data,
     base_pyg_data,
+    base_rnn_data,
+    base_transformer_data,
     mo,
     np,
     train_and_evaluate,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_patience,
     ui_samples,
+    ui_seeds,
     ui_test_size,
     ui_train_split,
     ui_val_split,
     ui_wd,
 ):
-    sweep_widths = [8, 16, 32, 64]
-    sweep_layers = [1, 2, 3, 4]
+    expressivity_results = {}
 
-    hm_gcn_exp = np.zeros((len(sweep_layers), len(sweep_widths)))
-    hm_alt_exp = np.zeros((len(sweep_layers), len(sweep_widths)))
-    hm_mlp_exp = np.zeros((len(sweep_layers), len(sweep_widths)))
+    def _get_configs_and_data(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.options, base_pyg_data, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.options, base_pyg_data, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.options, base_mlp_data, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.options, base_transformer_data, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.options, base_rnn_data, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.options, base_cnn_spectral_data, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.options, base_cnn_kamada_data, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return (
+                ui_config_cnn.options,
+                base_cnn_no_translation_data,
+                "cnn_no_translation",
+            )
+        return [], None, None
 
-    _total_models = len(sweep_layers) * len(sweep_widths) * 3
+    _total_models = (
+        sum(len(_get_configs_and_data(m)[0]) for m in ui_models.value) * ui_seeds.value
+    )
     _models_done = 0
 
     with mo.status.progress_bar(
         total=_total_models, title="Expressivity Sweep", subtitle="0 models trained"
     ) as _main_bar:
-        for _i, _l in enumerate(sweep_layers):
-            for _j, _w in enumerate(sweep_widths):
-                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                    base_pyg_data,
-                    hidden_width=_w,
-                    layers=_l,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="gcn",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-                _halt, _params_alt, _test_alt = train_and_evaluate(
-                    base_pyg_data,
-                    hidden_width=_w,
-                    layers=_l,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="alt",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                    base_mlp_data,
-                    hidden_width=_w,
-                    layers=_l,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
+        for _model_name in ui_models.value:
+            _configs, _data, _m_type = _get_configs_and_data(_model_name)
+            expressivity_results[_model_name] = {
+                "_configs": [],
+                "mean_acc": [],
+                "std_acc": [],
+            }
 
-                hm_gcn_exp[_i, _j] = _test_gcn
-                hm_alt_exp[_i, _j] = _test_alt
-                hm_mlp_exp[_i, _j] = _test_mlp
-    return hm_alt_exp, hm_gcn_exp, hm_mlp_exp, sweep_layers, sweep_widths
+            for _target_params in _configs:
+                _target_params = int(_target_params)
+                _seed_accs = []
+                for seed_idx in range(ui_seeds.value):
+                    _, _params, test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=42 + seed_idx,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(test_acc)
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+
+                expressivity_results[_model_name]["_configs"].append(_params)
+                expressivity_results[_model_name]["mean_acc"].append(
+                    np.mean(_seed_accs)
+                )
+                expressivity_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+    return (expressivity_results,)
 
 
 @app.cell
-def _(
-    hm_alt_exp,
-    hm_gcn_exp,
-    hm_mlp_exp,
-    np,
-    plt,
-    sweep_layers,
-    sweep_widths,
-    ui_alt_conv,
-):
-    _fig, _axes = plt.subplots(1, 3, figsize=(18, 5))
+def _(expressivity_results, np, plt, ui_alt_conv):
+    _fig, _ax = plt.subplots(figsize=(10, 6))
 
-    _titles = ["GCN", ui_alt_conv.value, "MLP"]
-    _matrices = [hm_gcn_exp, hm_alt_exp, hm_mlp_exp]
-    _cmaps = ["Purples", "GnBu", "Greys"]
+    _colors = {
+        "GCN": "purple",
+        "AltGCN": "teal",
+        "MLP": "gray",
+        "Transformer": "blue",
+        "RNN": "orange",
+        "CNN (Spectral)": "red",
+        "CNN (Kamada)": "darkred",
+        "CNN (No Translation)": "brown",
+    }
 
-    for _ax, _matrix, _title, _cmap in zip(_axes, _matrices, _titles, _cmaps):
-        _im = _ax.imshow(_matrix, cmap=_cmap, origin="lower", vmin=0.4, vmax=1.0)
+    for _model_name, _res in expressivity_results.items():
+        _x = np.array(_res["_configs"])
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
 
-        _ax.set_xticks(np.arange(len(sweep_widths)))
-        _ax.set_yticks(np.arange(len(sweep_layers)))
-        _ax.set_xticklabels(sweep_widths)
-        _ax.set_yticklabels(sweep_layers)
+        _sort_idx = np.argsort(_x)
+        _x = _x[_sort_idx]
+        _mean = _mean[_sort_idx]
+        _std = _std[_sort_idx]
 
-        _ax.set_xlabel("Hidden Width")
-        _ax.set_ylabel("Hidden Layers")
-        _ax.set_title(f"{_title} Expressivity (Depth vs. Width)")
+        _ax.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
 
-        for _i in range(len(sweep_layers)):
-            for _j in range(len(sweep_widths)):
-                _text_color = "white" if _matrix[_i, _j] > 0.75 else "black"
-                _ax.text(
-                    _j,
-                    _i,
-                    f"{_matrix[_i, _j]:.2f}",
-                    ha="center",
-                    va="center",
-                    color=_text_color,
-                    fontweight="bold",
-                    fontsize=10,
-                )
+    _ax.set_title("Expressivity Sweep: Accuracy vs. Target Params")
+    _ax.set_xlabel("Target Parameters")
+    _ax.set_ylabel("Test Accuracy")
+    _ax.set_ylim(0, 1.05)
+    _ax.set_xscale("log")
+    _ax.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random Baseline")
+
+    _ax.legend(loc="lower right")
+    _ax.grid(True, alpha=0.3)
 
     _fig.tight_layout()
     _fig
@@ -2686,23 +3478,32 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
     ui_edge_dropout,
     ui_edge_rewire,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_patience,
     ui_rule,
     ui_samples,
@@ -2712,191 +3513,173 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    noise_sweep_vals = [0.0, 0.2, 0.5, 1.0, 2.0]
-    noise_acc_gcn_mean, noise_acc_gcn_std = [], []
-    noise_acc_alt_mean, noise_acc_alt_std = [], []
-    noise_acc_mlp_mean, noise_acc_mlp_std = [], []
+    max_feature = 100.0
+    num_noise_steps = 5
+    noise_sweep_vals = [0.0] + np.geomspace(1.0, max_feature, num_noise_steps).tolist()
 
-    _total_models = len(noise_sweep_vals) * ui_seeds.value * 3
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
+
+    _total_models = (
+        len(noise_sweep_vals)
+        * ui_seeds.value
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+    )
     _models_done = 0
+
+    noise_results = {}
 
     with mo.status.progress_bar(
         total=_total_models, title="Robustness Sweep", subtitle="0 models trained"
     ) as _main_bar:
-        for _n_val in noise_sweep_vals:
-            _a_gcn, _a_alt, _a_mlp = [], [], []
+        for _model_name in ui_models.value:
+            noise_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            _configs, _m_type = _get_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
 
-            for _seed_idx in range(ui_seeds.value):
-                _curr_seed = 42 + _seed_idx
-                generate_gcn_dataset(
-                    rule=ui_rule.value,
-                    num_samples=ui_samples.value + ui_test_size.value,
-                    save_path=f"data/_tmp_n_{_curr_seed}.pt",
-                    noise_std=_n_val,
-                    edge_dropout_prob=ui_edge_dropout.value,
-                    edge_rewire_prob=ui_edge_rewire.value,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                )
-                _pyg_data = translate_gcn_dataset(
-                    f"data/_tmp_n_{_curr_seed}.pt", f"data/_t_pyg_n_{_curr_seed}.pt"
-                )
-                _mlp_data = translate_mlp_dynamic(
-                    f"data/_tmp_n_{_curr_seed}.pt", f"data/_t_mlp_n_{_curr_seed}.pt"
-                )
+            for _n_val in noise_sweep_vals:
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+                    generate_gcn_dataset(
+                        rule=ui_rule.value,
+                        num_samples=ui_samples.value + ui_test_size.value,
+                        save_path=f"data/_tmp_n_{_curr_seed}.pt",
+                        noise_std=_n_val,
+                        edge_dropout_prob=ui_edge_dropout.value,
+                        edge_rewire_prob=ui_edge_rewire.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                    )
 
-                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="gcn",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_pyg_n_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_mlp_n_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_cnn_spectral_n_{_curr_seed}.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_cnn_kamada_n_{_curr_seed}.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "cnn_no_translation":
+                        _raw_data = torch.load(
+                            f"data/_tmp_n_{_curr_seed}.pt", weights_only=False
+                        )
+                        _spatial_raw = [
+                            (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                        ]
+                        torch.save(_spatial_raw, f"data/_tmp_n_spatial_{_curr_seed}.pt")
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_n_spatial_{_curr_seed}.pt",
+                            f"data/_t_cnn_no_trans_n_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_rnn_n_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            f"data/_tmp_n_{_curr_seed}.pt",
+                            f"data/_t_transformer_n_{_curr_seed}.pt",
+                        )
 
-                _halt, _params_alt, _test_alt = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="alt",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-
-                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    alt_conv=ui_alt_conv.value,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-
-                _a_gcn.append(_test_gcn)
-                _a_alt.append(_test_alt)
-                _a_mlp.append(_test_mlp)
-
-            noise_acc_gcn_mean.append(np.mean(_a_gcn))
-            noise_acc_gcn_std.append(np.std(_a_gcn))
-            noise_acc_alt_mean.append(np.mean(_a_alt))
-            noise_acc_alt_std.append(np.std(_a_alt))
-            noise_acc_mlp_mean.append(np.mean(_a_mlp))
-            noise_acc_mlp_std.append(np.std(_a_mlp))
-    return (
-        noise_acc_alt_mean,
-        noise_acc_alt_std,
-        noise_acc_gcn_mean,
-        noise_acc_gcn_std,
-        noise_acc_mlp_mean,
-        noise_acc_mlp_std,
-        noise_sweep_vals,
-    )
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+                noise_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                noise_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+    return noise_results, noise_sweep_vals
 
 
 @app.cell
-def _(
-    noise_acc_alt_mean,
-    noise_acc_alt_std,
-    noise_acc_gcn_mean,
-    noise_acc_gcn_std,
-    noise_acc_mlp_mean,
-    noise_acc_mlp_std,
-    noise_sweep_vals,
-    np,
-    plt,
-    ui_alt_conv,
-):
-    _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
+def _(noise_results, noise_sweep_vals, np, plt, ui_alt_conv):
+    _fig, _ax1 = plt.subplots(figsize=(8, 4))
 
-    _x = np.array(noise_sweep_vals)
+    _colors = {
+        "GCN": "purple",
+        "AltGCN": "teal",
+        "MLP": "gray",
+        "Transformer": "blue",
+        "RNN": "orange",
+        "CNN (Spectral)": "red",
+        "CNN (Kamada)": "darkred",
+        "CNN (No Translation)": "brown",
+    }
 
-    _m_gcn, _s_gcn = np.array(noise_acc_gcn_mean), np.array(noise_acc_gcn_std)
-    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
-        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
-        color="purple",
-        alpha=0.2,
-    )
+    for _model_name, _res in noise_results.items():
+        _x = np.array(noise_sweep_vals)
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
 
-    _m_alt, _s_alt = np.array(noise_acc_alt_mean), np.array(noise_acc_alt_std)
-    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_alt - _s_alt, 0.0, 1.0),
-        np.clip(_m_alt + _s_alt, 0.0, 1.0),
-        color="teal",
-        alpha=0.2,
-    )
-
-    _m_mlp, _s_mlp = np.array(noise_acc_mlp_mean), np.array(noise_acc_mlp_std)
-    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
-        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
-        color="gray",
-        alpha=0.2,
-    )
+        _ax1.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax1.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
 
     _ax1.set_title("Robustness: Accuracy")
     _ax1.set_xlabel("Noise Std")
     _ax1.set_ylabel("Test Accuracy")
     _ax1.set_ylim(0.0, 1.05)
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-    _ax1.legend()
+    _ax1.legend(loc="lower right")
     _ax1.grid(True, alpha=0.3)
 
     _fig.tight_layout()
@@ -2916,20 +3699,30 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
+    ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_noise,
     ui_patience,
     ui_rule,
@@ -2942,227 +3735,269 @@ def _(
 ):
     topo_sweep_vals = [0.0, 0.01, 0.02, 0.05, 0.1]
 
-    drop_acc_gcn_mean, drop_acc_gcn_std = [], []
-    drop_acc_mlp_mean, drop_acc_mlp_std = [], []
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
 
-    rewire_acc_gcn_mean, rewire_acc_gcn_std = [], []
-    rewire_acc_mlp_mean, rewire_acc_mlp_std = [], []
+    _total_models = (
+        len(topo_sweep_vals)
+        * 2
+        * ui_seeds.value
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+    )
 
-    _total_models = len(topo_sweep_vals) * 2 * ui_seeds.value * 2
+    drop_results = {}
+    rewire_results = {}
 
     with mo.status.progress_bar(
         total=_total_models, title="Topological Sweep", subtitle="0 models trained"
     ) as _main_bar:
         # 1. Dropout Sweep
-        for _t_val in topo_sweep_vals:
-            _a_gcn, _a_mlp = [], []
-            for _seed_idx in range(ui_seeds.value):
-                _curr_seed = 42 + _seed_idx
-                generate_gcn_dataset(
-                    rule=ui_rule.value,
-                    num_samples=ui_samples.value + ui_test_size.value,
-                    save_path="data/_tmp_topo_d.pt",
-                    noise_std=ui_noise.value,
-                    edge_dropout_prob=_t_val,
-                    edge_rewire_prob=0.0,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                )
-                _pyg_data = translate_gcn_dataset(
-                    "data/_tmp_topo_d.pt", "data/_t_topo_d.pt"
-                )
-                _mlp_data = translate_mlp_dynamic(
-                    "data/_tmp_topo_d.pt", "data/_t_topo_mlp_d.pt"
-                )
+        for _model_name in ui_models.value:
+            drop_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            rewire_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            _configs, _m_type = _get_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
 
-                _hgcn, _, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    batch_size=ui_batch_size.value,
-                    dropout=ui_dropout.value,
-                )
-                _a_gcn.append(_test_gcn)
-                _main_bar.update(1)
+            for _t_val in topo_sweep_vals:
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+                    generate_gcn_dataset(
+                        rule=ui_rule.value,
+                        num_samples=ui_samples.value + ui_test_size.value,
+                        save_path="data/_tmp_topo_d.pt",
+                        noise_std=ui_noise.value,
+                        edge_dropout_prob=_t_val,
+                        edge_rewire_prob=0.0,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                    )
 
-                _hmlp, _, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    batch_size=ui_batch_size.value,
-                    dropout=ui_dropout.value,
-                )
-                _a_mlp.append(_test_mlp)
-                _main_bar.update(1)
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            "data/_tmp_topo_d.pt", "data/_t_topo_d.pt"
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            "data/_tmp_topo_d.pt", "data/_t_topo_mlp_d.pt"
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_d.pt",
+                            "data/_t_topo_cnn_spectral_d.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_d.pt",
+                            "data/_t_topo_cnn_kamada_d.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "cnn_no_translation":
+                        _raw_data = torch.load(
+                            "data/_tmp_topo_d.pt", weights_only=False
+                        )
+                        _spatial_raw = [
+                            (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                        ]
+                        torch.save(_spatial_raw, "data/_tmp_topo_d_spatial.pt")
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_d_spatial.pt",
+                            "data/_t_topo_cnn_no_trans_d.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            "data/_tmp_topo_d.pt", "data/_t_topo_rnn_d.pt"
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            "data/_tmp_topo_d.pt", "data/_t_topo_transformer_d.pt"
+                        )
 
-            drop_acc_gcn_mean.append(np.mean(_a_gcn))
-            drop_acc_gcn_std.append(np.std(_a_gcn))
-            drop_acc_mlp_mean.append(np.mean(_a_mlp))
-            drop_acc_mlp_std.append(np.std(_a_mlp))
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _main_bar.update(1)
+                drop_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                drop_results[_model_name]["std_acc"].append(np.std(_seed_accs))
 
         # 2. Rewire Sweep
-        for _t_val in topo_sweep_vals:
-            _a_gcn, _a_mlp = [], []
-            for _seed_idx in range(ui_seeds.value):
-                _curr_seed = 42 + _seed_idx
-                generate_gcn_dataset(
-                    rule=ui_rule.value,
-                    num_samples=ui_samples.value + ui_test_size.value,
-                    save_path="data/_tmp_topo_r.pt",
-                    noise_std=ui_noise.value,
-                    edge_dropout_prob=0.0,
-                    edge_rewire_prob=_t_val,
-                    d=ui_d.value,
-                    seed=_curr_seed,
-                )
-                _pyg_data = translate_gcn_dataset(
-                    "data/_tmp_topo_r.pt", "data/_t_topo_r.pt"
-                )
-                _mlp_data = translate_mlp_dynamic(
-                    "data/_tmp_topo_r.pt", "data/_t_topo_mlp_r.pt"
-                )
+        for _model_name in ui_models.value:
+            _configs, _m_type = _get_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
 
-                _hgcn, _, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    batch_size=ui_batch_size.value,
-                    dropout=ui_dropout.value,
-                )
-                _a_gcn.append(_test_gcn)
-                _main_bar.update(1)
+            for _t_val in topo_sweep_vals:
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+                    generate_gcn_dataset(
+                        rule=ui_rule.value,
+                        num_samples=ui_samples.value + ui_test_size.value,
+                        save_path="data/_tmp_topo_r.pt",
+                        noise_std=ui_noise.value,
+                        edge_dropout_prob=0.0,
+                        edge_rewire_prob=_t_val,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                    )
 
-                _hmlp, _, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    batch_size=ui_batch_size.value,
-                    dropout=ui_dropout.value,
-                )
-                _a_mlp.append(_test_mlp)
-                _main_bar.update(1)
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            "data/_tmp_topo_r.pt", "data/_t_topo_r.pt"
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            "data/_tmp_topo_r.pt", "data/_t_topo_mlp_r.pt"
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_r.pt",
+                            "data/_t_topo_cnn_spectral_r.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_r.pt",
+                            "data/_t_topo_cnn_kamada_r.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "cnn_no_translation":
+                        _raw_data = torch.load(
+                            "data/_tmp_topo_r.pt", weights_only=False
+                        )
+                        _spatial_raw = [
+                            (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                        ]
+                        torch.save(_spatial_raw, "data/_tmp_topo_r_spatial.pt")
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_topo_r_spatial.pt",
+                            "data/_t_topo_cnn_no_trans_r.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            "data/_tmp_topo_r.pt", "data/_t_topo_rnn_r.pt"
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            "data/_tmp_topo_r.pt", "data/_t_topo_transformer_r.pt"
+                        )
 
-            rewire_acc_gcn_mean.append(np.mean(_a_gcn))
-            rewire_acc_gcn_std.append(np.std(_a_gcn))
-            rewire_acc_mlp_mean.append(np.mean(_a_mlp))
-            rewire_acc_mlp_std.append(np.std(_a_mlp))
-    return (
-        drop_acc_gcn_mean,
-        drop_acc_gcn_std,
-        drop_acc_mlp_mean,
-        drop_acc_mlp_std,
-        rewire_acc_gcn_mean,
-        rewire_acc_gcn_std,
-        rewire_acc_mlp_mean,
-        rewire_acc_mlp_std,
-        topo_sweep_vals,
-    )
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _main_bar.update(1)
+                rewire_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                rewire_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+    return drop_results, rewire_results, topo_sweep_vals
 
 
 @app.cell
-def _(
-    drop_acc_gcn_mean,
-    drop_acc_gcn_std,
-    drop_acc_mlp_mean,
-    drop_acc_mlp_std,
-    np,
-    plt,
-    rewire_acc_gcn_mean,
-    rewire_acc_gcn_std,
-    rewire_acc_mlp_mean,
-    rewire_acc_mlp_std,
-    topo_sweep_vals,
-):
+def _(drop_results, np, plt, rewire_results, topo_sweep_vals, ui_alt_conv):
     _fig, (_ax1, _ax2) = plt.subplots(1, 2, figsize=(14, 5))
     _x = np.array(topo_sweep_vals)
 
-    _m_gcn, _s_gcn = np.array(drop_acc_gcn_mean), np.array(drop_acc_gcn_std)
-    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
-        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
-        color="purple",
-        alpha=0.2,
-    )
-    _m_mlp, _s_mlp = np.array(drop_acc_mlp_mean), np.array(drop_acc_mlp_std)
-    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
-        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
-        color="gray",
-        alpha=0.2,
-    )
+    _colors = {
+        "GCN": "purple",
+        "AltGCN": "teal",
+        "MLP": "gray",
+        "Transformer": "blue",
+        "RNN": "orange",
+        "CNN (Spectral)": "red",
+        "CNN (Kamada)": "darkred",
+        "CNN (No Translation)": "brown",
+    }
+
+    for _model_name, _res in drop_results.items():
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
+        _ax1.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax1.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
+
     _ax1.set_title("Robustness: Edge Dropout")
     _ax1.set_xlabel("Dropout Prob")
     _ax1.set_ylabel("Test Accuracy")
     _ax1.set_ylim(0.0, 1.05)
     _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-    _ax1.legend()
+    _ax1.legend(loc="lower right")
     _ax1.grid(True, alpha=0.3)
 
-    _m_gcn, _s_gcn = np.array(rewire_acc_gcn_mean), np.array(rewire_acc_gcn_std)
-    _ax2.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
-    _ax2.fill_between(
-        _x,
-        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
-        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
-        color="purple",
-        alpha=0.2,
-    )
-    _m_mlp, _s_mlp = np.array(rewire_acc_mlp_mean), np.array(rewire_acc_mlp_std)
-    _ax2.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
-    _ax2.fill_between(
-        _x,
-        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
-        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
-        color="gray",
-        alpha=0.2,
-    )
+    for _model_name, _res in rewire_results.items():
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
+        _ax2.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax2.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
+
     _ax2.set_title("Robustness: Edge Rewiring")
     _ax2.set_xlabel("Rewiring Prob")
     _ax2.set_ylim(0.0, 1.05)
     _ax2.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-    _ax2.legend()
+    _ax2.legend(loc="lower right")
     _ax2.grid(True, alpha=0.3)
 
     _fig.tight_layout()
@@ -3182,22 +4017,31 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
     ui_edge_dropout,
     ui_edge_rewire,
-    ui_hidden,
-    ui_layers,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_noise,
     ui_patience,
     ui_rule,
@@ -3209,20 +4053,36 @@ def _(
     sweep_lrs = [0.01, 0.005, 0.001, 0.0005]
     sweep_wds = [0.01, 0.001, 0.0001, 0.00001]
 
-    lr_labels = [
-        "1e-2",
-        "5e-3",
-        "1e-3",
-        "5e-4",
-    ]
+    lr_labels = ["1e-2", "5e-3", "1e-3", "5e-4"]
     wd_labels = ["1e-2", "1e-3", "1e-4", "1e-5"]
 
-    hm_gcn_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
-    hm_alt_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
-    hm_mlp_opt = np.zeros((len(sweep_wds), len(sweep_lrs)))
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
 
-    _total_models = len(sweep_wds) * len(sweep_lrs) * 3
+    _total_models = (
+        len(sweep_wds)
+        * len(sweep_lrs)
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+    )
     _models_done = 0
+
+    hm_results = {}
 
     with mo.status.progress_bar(
         total=_total_models,
@@ -3239,104 +4099,89 @@ def _(
             d=ui_d.value,
             seed=42,
         )
-        _pyg_data = translate_gcn_dataset("data/_tmp_opt.pt", "data/_opt_pyg.pt")
-        _mlp_data = translate_mlp_dynamic("data/_tmp_opt.pt", "data/_opt_mlp.pt")
 
-        for _i, _wd in enumerate(sweep_wds):
-            for _j, _lr in enumerate(sweep_lrs):
-                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=_lr,
-                    wd=_wd,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="gcn",
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
+        for _model_name in ui_models.value:
+            hm_results[_model_name] = {}
+            _configs, _m_type = _get_configs(_model_name)
 
-                _halt, _params_alt, _test_alt = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=_lr,
-                    wd=_wd,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="alt",
-                    alt_conv=ui_alt_conv.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
+            if not _configs:
+                continue
+
+            if _m_type in ["gcn", "alt"]:
+                _data = translate_gcn_dataset(
+                    "data/_tmp_opt.pt", f"data/_opt_pyg_{_m_type}.pt"
                 )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
+            elif _m_type == "mlp":
+                _data = translate_mlp_example_dataset(
+                    "data/_tmp_opt.pt", "data/_opt_mlp.pt"
+                )
+            elif _m_type == "cnn_spectral":
+                _data = translate_cnn_dataset(
+                    "data/_tmp_opt.pt",
+                    "data/_opt_cnn_spectral.pt",
+                    graphMode="spectral",
+                )
+            elif _m_type == "cnn_kamada":
+                _data = translate_cnn_dataset(
+                    "data/_tmp_opt.pt", "data/_opt_cnn_kamada.pt", graphMode="kamada"
+                )
+            elif _m_type == "cnn_no_translation":
+                _raw_data = torch.load("data/_tmp_opt.pt", weights_only=False)
+                _spatial_raw = [
+                    (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                ]
+                torch.save(_spatial_raw, "data/_tmp_opt_spatial.pt")
+                _data = translate_cnn_dataset(
+                    "data/_tmp_opt_spatial.pt",
+                    "data/_opt_cnn_no_trans.pt",
+                )
+            elif _m_type == "rnn":
+                _data = translate_rnn_dataset("data/_tmp_opt.pt", "data/_opt_rnn.pt")
+            elif _m_type == "transformer":
+                _data = translate_transformer_dataset(
+                    "data/_tmp_opt.pt", "data/_opt_transformer.pt"
                 )
 
-                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=_lr,
-                    wd=_wd,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    d=ui_d.value,
-                    seed=42,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
+            for _target_params in _configs:
+                _target_params = int(_target_params)
+                _matrix = np.zeros((len(sweep_wds), len(sweep_lrs)))
 
-                hm_gcn_opt[_i, _j] = _test_gcn
-                hm_alt_opt[_i, _j] = _test_alt
-                hm_mlp_opt[_i, _j] = _test_mlp
-    return (
-        hm_alt_opt,
-        hm_gcn_opt,
-        hm_mlp_opt,
-        lr_labels,
-        sweep_lrs,
-        sweep_wds,
-        wd_labels,
-    )
+                for _i, _wd in enumerate(sweep_wds):
+                    for _j, _lr in enumerate(sweep_lrs):
+                        _, _, _test_acc = train_and_evaluate(
+                            _data,
+                            _target_params=_target_params,
+                            max_epochs=ui_max_epochs.value,
+                            min_epochs=ui_min_epochs.value,
+                            patience=ui_patience.value,
+                            lr=_lr,
+                            wd=_wd,
+                            train_split=ui_train_split.value,
+                            val_split=ui_val_split.value,
+                            test_size=ui_test_size.value,
+                            num_samples=ui_samples.value,
+                            model_type=_m_type,
+                            alt_conv=ui_alt_conv.value
+                            if _m_type == "alt"
+                            else "GINConv",
+                            d=ui_d.value,
+                            seed=42,
+                            dropout=ui_dropout.value,
+                            batch_size=ui_batch_size.value,
+                        )
+                        _matrix[_i, _j] = _test_acc
+                        _models_done += 1
+                        _main_bar.update(
+                            increment=1,
+                            subtitle=f"{_models_done}/{_total_models} models trained",
+                        )
+                hm_results[_model_name][_target_params] = _matrix
+    return hm_results, lr_labels, sweep_lrs, sweep_wds, wd_labels
 
 
 @app.cell
 def _(
-    hm_alt_opt,
-    hm_gcn_opt,
-    hm_mlp_opt,
+    hm_results,
     lr_labels,
     np,
     plt,
@@ -3345,37 +4190,61 @@ def _(
     ui_alt_conv,
     wd_labels,
 ):
-    _fig, _axes = plt.subplots(1, 3, figsize=(18, 5))
+    _total_plots = sum(len(configs) for configs in hm_results.values())
 
-    _titles = ["GCN", ui_alt_conv.value, "MLP"]
-    _matrices = [hm_gcn_opt, hm_alt_opt, hm_mlp_opt]
-    _cmaps = ["Purples", "GnBu", "Greys"]
+    _cols = min(3, _total_plots)
+    _rows = int(np.ceil(_total_plots / _cols))
+    _fig, _axes = plt.subplots(_rows, _cols, figsize=(6 * _cols, 5 * _rows))
 
-    for _ax, _matrix, _title, _cmap in zip(_axes, _matrices, _titles, _cmaps):
-        _im = _ax.imshow(_matrix, cmap=_cmap, origin="lower", vmin=0.4, vmax=1.0)
+    if _total_plots == 1:
+        _axes = [_axes]
+    else:
+        _axes = _axes.flatten()
 
-        _ax.set_xticks(np.arange(len(sweep_lrs)))
-        _ax.set_yticks(np.arange(len(sweep_wds)))
-        _ax.set_xticklabels(lr_labels)
-        _ax.set_yticklabels(wd_labels)
+    _colors_map = {
+        "GCN": "Purples",
+        "AltGCN": "GnBu",
+        "MLP": "Greys",
+        "Transformer": "Blues",
+        "RNN": "Oranges",
+        "CNN (Spectral)": "Reds",
+        "CNN (Kamada)": "OrRd",
+        "CNN (No Translation)": "copper",
+    }
 
-        _ax.set_xlabel("Learning Rate")
-        _ax.set_ylabel("Weight Decay")
-        _ax.set_title(f"{_title} Optimization Basin")
+    _idx = 0
+    for _model_name, _configs_dict in hm_results.items():
+        for _target_params, _matrix in _configs_dict.items():
+            _ax = _axes[_idx]
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _cmap = _colors_map.get(_model_name, "viridis")
 
-        for _i in range(len(sweep_wds)):
-            for _j in range(len(sweep_lrs)):
-                _text_color = "white" if _matrix[_i, _j] > 0.75 else "black"
-                _ax.text(
-                    _j,
-                    _i,
-                    f"{_matrix[_i, _j]:.2f}",
-                    ha="center",
-                    va="center",
-                    color=_text_color,
-                    fontweight="bold",
-                    fontsize=10,
-                )
+            _im = _ax.imshow(_matrix, cmap=_cmap, origin="lower", vmin=0.4, vmax=1.0)
+            _ax.set_xticks(np.arange(len(sweep_lrs)))
+            _ax.set_yticks(np.arange(len(sweep_wds)))
+            _ax.set_xticklabels(lr_labels)
+            _ax.set_yticklabels(wd_labels)
+            _ax.set_xlabel("Learning Rate")
+            _ax.set_ylabel("Weight Decay")
+            _ax.set_title(f"{_title} (Params: {_target_params})")
+
+            for _i in range(len(sweep_wds)):
+                for _j in range(len(sweep_lrs)):
+                    _text_color = "white" if _matrix[_i, _j] > 0.75 else "black"
+                    _ax.text(
+                        _j,
+                        _i,
+                        f"{_matrix[_i, _j]:.2f}",
+                        ha="center",
+                        va="center",
+                        color=_text_color,
+                        fontweight="bold",
+                        fontsize=10,
+                    )
+            _idx += 1
+
+    for _i in range(_idx, len(_axes)):
+        _fig.delaxes(_axes[_i])
 
     _fig.tight_layout()
     _fig
@@ -3403,23 +4272,32 @@ def _(TopologyRule, mo):
 
 @app.cell
 def _(
+    Label,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
     ui_d,
     ui_dropout,
     ui_edge_dropout,
     ui_edge_rewire,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_noise,
     ui_patience,
     ui_samples,
@@ -3430,196 +4308,195 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    rule_acc_gcn_mean, rule_acc_gcn_std = {}, {}
-    rule_acc_alt_mean, rule_acc_alt_std = {}, {}
-    rule_acc_mlp_mean, rule_acc_mlp_std = {}, {}
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
 
     _total_models = (
-        len(ui_sweep_rules.value) * ui_seeds.value * 3 if ui_sweep_rules.value else 0
+        len(ui_sweep_rules.value)
+        * ui_seeds.value
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+        if ui_sweep_rules.value
+        else 0
     )
     _models_done = 0
+
+    rule_results = {}
 
     with mo.status.progress_bar(
         total=_total_models, title="Topology Rules Sweep", subtitle="0 models trained"
     ) as _main_bar:
         if ui_sweep_rules.value:
-            for _rule in ui_sweep_rules.value:
-                _a_gcn, _a_alt, _a_mlp = [], [], []
+            for _model_name in ui_models.value:
+                rule_results[_model_name] = {"mean_acc": {}, "std_acc": {}}
+                _configs, _m_type = _get_configs(_model_name)
+                _target_params = int(_configs[-1]) if _configs else 0
 
-                for _seed_idx in range(ui_seeds.value):
-                    _curr_seed = 42 + _seed_idx
-                    generate_gcn_dataset(
-                        rule=_rule,
-                        num_samples=ui_samples.value + ui_test_size.value,
-                        save_path="data/_tmp_v_raw.pt",
-                        noise_std=ui_noise.value,
-                        edge_dropout_prob=ui_edge_dropout.value,
-                        edge_rewire_prob=ui_edge_rewire.value,
-                        d=ui_d.value,
-                        seed=_curr_seed,
-                    )
+                for _rule in ui_sweep_rules.value:
+                    _seed_accs = []
+                    for _seed_idx in range(ui_seeds.value):
+                        _curr_seed = 42 + _seed_idx
+                        generate_gcn_dataset(
+                            rule=_rule,
+                            num_samples=ui_samples.value + ui_test_size.value,
+                            save_path="data/_tmp_v_raw.pt",
+                            noise_std=ui_noise.value,
+                            edge_dropout_prob=ui_edge_dropout.value,
+                            edge_rewire_prob=ui_edge_rewire.value,
+                            d=ui_d.value,
+                            seed=_curr_seed,
+                        )
 
-                    _pyg_data = translate_gcn_dataset(
-                        "data/_tmp_v_raw.pt", "data/_tmp_v.pt"
-                    )
-                    _mlp_data = translate_mlp_dynamic(
-                        "data/_tmp_v_raw.pt", "data/_tmp_v_mlp.pt"
-                    )
+                        if _m_type in ["gcn", "alt"]:
+                            _data = translate_gcn_dataset(
+                                "data/_tmp_v_raw.pt", "data/_tmp_v.pt"
+                            )
+                        elif _m_type == "mlp":
+                            _data = translate_mlp_example_dataset(
+                                "data/_tmp_v_raw.pt", "data/_tmp_v_mlp.pt"
+                            )
+                        elif _m_type == "cnn_spectral":
+                            _data = translate_cnn_dataset(
+                                "data/_tmp_v_raw.pt",
+                                "data/_tmp_v_cnn_spectral.pt",
+                                graphMode="spectral",
+                            )
+                        elif _m_type == "cnn_kamada":
+                            _data = translate_cnn_dataset(
+                                "data/_tmp_v_raw.pt",
+                                "data/_tmp_v_cnn_kamada.pt",
+                                graphMode="kamada",
+                            )
+                        elif _m_type == "cnn_no_translation":
+                            _raw_data = torch.load(
+                                "data/_tmp_v_raw.pt", weights_only=False
+                            )
+                            _spatial_raw = [
+                                (_item[0], _item[1], Label.SPATIAL)
+                                for _item in _raw_data
+                            ]
+                            torch.save(_spatial_raw, "data/_tmp_v_raw_spatial.pt")
+                            _data = translate_cnn_dataset(
+                                "data/_tmp_v_raw_spatial.pt",
+                                "data/_tmp_v_cnn_no_trans.pt",
+                            )
+                        elif _m_type == "rnn":
+                            _data = translate_rnn_dataset(
+                                "data/_tmp_v_raw.pt", "data/_tmp_v_rnn.pt"
+                            )
+                        elif _m_type == "transformer":
+                            _data = translate_transformer_dataset(
+                                "data/_tmp_v_raw.pt", "data/_tmp_v_transformer.pt"
+                            )
 
-                    _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                        _pyg_data,
-                        hidden_width=ui_hidden.value,
-                        layers=ui_layers.value,
-                        max_epochs=ui_max_epochs.value,
-                        min_epochs=ui_min_epochs.value,
-                        patience=ui_patience.value,
-                        lr=ui_lr.value,
-                        wd=ui_wd.value,
-                        train_split=ui_train_split.value,
-                        val_split=ui_val_split.value,
-                        test_size=ui_test_size.value,
-                        num_samples=ui_samples.value,
-                        model_type="gcn",
-                        alt_conv=ui_alt_conv.value,
-                        d=ui_d.value,
-                        seed=_curr_seed,
-                        dropout=ui_dropout.value,
-                        batch_size=ui_batch_size.value,
-                    )
-                    _models_done += 1
-                    _main_bar.update(
-                        increment=1,
-                        subtitle=f"{_models_done}/{_total_models} models trained",
-                    )
+                        _, _, _test_acc = train_and_evaluate(
+                            dataset=_data,
+                            _target_params=_target_params,
+                            max_epochs=ui_max_epochs.value,
+                            min_epochs=ui_min_epochs.value,
+                            patience=ui_patience.value,
+                            lr=ui_lr.value,
+                            wd=ui_wd.value,
+                            train_split=ui_train_split.value,
+                            val_split=ui_val_split.value,
+                            test_size=ui_test_size.value,
+                            num_samples=ui_samples.value,
+                            model_type=_m_type,
+                            alt_conv=ui_alt_conv.value,
+                            d=ui_d.value,
+                            seed=_curr_seed,
+                            dropout=ui_dropout.value,
+                            batch_size=ui_batch_size.value,
+                        )
+                        _seed_accs.append(_test_acc)
+                        _models_done += 1
+                        _main_bar.update(
+                            increment=1,
+                            subtitle=f"{_models_done}/{_total_models} models trained",
+                        )
 
-                    _halt, _params_alt, _test_alt = train_and_evaluate(
-                        _pyg_data,
-                        hidden_width=ui_hidden.value,
-                        layers=ui_layers.value,
-                        max_epochs=ui_max_epochs.value,
-                        min_epochs=ui_min_epochs.value,
-                        patience=ui_patience.value,
-                        lr=ui_lr.value,
-                        wd=ui_wd.value,
-                        train_split=ui_train_split.value,
-                        val_split=ui_val_split.value,
-                        test_size=ui_test_size.value,
-                        num_samples=ui_samples.value,
-                        model_type="alt",
-                        alt_conv=ui_alt_conv.value,
-                        d=ui_d.value,
-                        seed=_curr_seed,
-                        dropout=ui_dropout.value,
-                        batch_size=ui_batch_size.value,
-                    )
-                    _models_done += 1
-                    _main_bar.update(
-                        increment=1,
-                        subtitle=f"{_models_done}/{_total_models} models trained",
-                    )
-
-                    _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                        _mlp_data,
-                        hidden_width=ui_hidden.value,
-                        layers=ui_layers.value,
-                        max_epochs=ui_max_epochs.value,
-                        min_epochs=ui_min_epochs.value,
-                        patience=ui_patience.value,
-                        lr=ui_lr.value,
-                        wd=ui_wd.value,
-                        train_split=ui_train_split.value,
-                        val_split=ui_val_split.value,
-                        test_size=ui_test_size.value,
-                        num_samples=ui_samples.value,
-                        model_type="mlp",
-                        alt_conv=ui_alt_conv.value,
-                        d=ui_d.value,
-                        seed=_curr_seed,
-                        dropout=ui_dropout.value,
-                        batch_size=ui_batch_size.value,
-                    )
-                    _models_done += 1
-                    _main_bar.update(
-                        increment=1,
-                        subtitle=f"{_models_done}/{_total_models} models trained",
-                    )
-
-                    _a_gcn.append(_test_gcn)
-                    _a_alt.append(_test_alt)
-                    _a_mlp.append(_test_mlp)
-
-                _r_name = _rule.name.split("_")[0]
-
-                rule_acc_gcn_mean[_r_name] = np.mean(_a_gcn)
-                rule_acc_gcn_std[_r_name] = np.std(_a_gcn)
-
-                rule_acc_alt_mean[_r_name] = np.mean(_a_alt)
-                rule_acc_alt_std[_r_name] = np.std(_a_alt)
-
-                rule_acc_mlp_mean[_r_name] = np.mean(_a_mlp)
-                rule_acc_mlp_std[_r_name] = np.std(_a_mlp)
-    return (
-        rule_acc_alt_mean,
-        rule_acc_alt_std,
-        rule_acc_gcn_mean,
-        rule_acc_gcn_std,
-        rule_acc_mlp_mean,
-        rule_acc_mlp_std,
-    )
+                    _r_name = _rule.name.split("_")[0]
+                    rule_results[_model_name]["mean_acc"][_r_name] = np.mean(_seed_accs)
+                    rule_results[_model_name]["std_acc"][_r_name] = np.std(_seed_accs)
+    return (rule_results,)
 
 
 @app.cell
 def _(
+    i,
     mo,
     np,
     plt,
-    rule_acc_alt_mean,
-    rule_acc_alt_std,
-    rule_acc_gcn_mean,
-    rule_acc_gcn_std,
-    rule_acc_mlp_mean,
-    rule_acc_mlp_std,
+    rule_results,
     ui_alt_conv,
     ui_noise,
     ui_samples,
     ui_sweep_rules,
 ):
     _fig_out = None
-    if ui_sweep_rules.value:
-        _fig, _ax1 = plt.subplots(1, 1, figsize=(12, 5))
+    if ui_sweep_rules.value and rule_results:
+        _fig, _ax1 = plt.subplots(1, 1, figsize=(14, 5))
 
-        _names = list(rule_acc_gcn_mean.keys())
+        _colors = {
+            "GCN": "purple",
+            "AltGCN": "teal",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Spectral)": "red",
+            "CNN (Kamada)": "darkred",
+            "CNN (No Translation)": "brown",
+        }
+
+        # use the rules keys from the first model evaluated
+        first_model = list(rule_results.keys())[0]
+        _names = list(rule_results[first_model]["mean_acc"].keys())
         _x = np.arange(len(_names))
-        _w = 0.25
 
-        _bars_gcn1 = _ax1.bar(
-            _x - _w,
-            list(rule_acc_gcn_mean.values()),
-            _w,
-            yerr=list(rule_acc_gcn_std.values()),
-            capsize=4,
-            label="GCN",
-            color="purple",
+        num_models = len(rule_results)
+        _w = 0.8 / num_models
+        offsets = np.linspace(
+            -(_w * (num_models - 1)) / 2, (_w * (num_models - 1)) / 2, num_models
         )
-        _bars_alt1 = _ax1.bar(
-            _x,
-            list(rule_acc_alt_mean.values()),
-            _w,
-            yerr=list(rule_acc_alt_std.values()),
-            capsize=4,
-            label=ui_alt_conv.value,
-            color="teal",
-        )
-        _bars_mlp1 = _ax1.bar(
-            _x + _w,
-            list(rule_acc_mlp_mean.values()),
-            _w,
-            yerr=list(rule_acc_mlp_std.values()),
-            capsize=4,
-            label="MLP",
-            color="gray",
-            alpha=0.7,
-        )
+
+        _all_bars = []
+        _all_stds = []
+        _all_colors = []
+
+        for _i, (_model_name, _res) in enumerate(rule_results.items()):
+            _mean = list(_res["mean_acc"].values())
+            _std = list(_res["std_acc"].values())
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _color = _colors.get(_model_name, "black")
+
+            _bars = _ax1.bar(
+                _x + offsets[i],
+                _mean,
+                _w,
+                yerr=_std,
+                capsize=4,
+                label=_title,
+                color=_color,
+                alpha=0.8,
+            )
+            _all_bars.append(_bars)
+            _all_stds.append(_std)
+            _all_colors.append(_color)
 
         _ax1.set_title(
             f"Architecture Expressivity (Samples: {ui_samples.value}, Noise: {ui_noise.value})"
@@ -3630,15 +4507,7 @@ def _(
         _ax1.set_ylim(0.4, 1.05)
         _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.8, label="Random Guess")
 
-        for _bars, _stds, _color in zip(
-            [_bars_gcn1, _bars_alt1, _bars_mlp1],
-            [
-                list(rule_acc_gcn_std.values()),
-                list(rule_acc_alt_std.values()),
-                list(rule_acc_mlp_std.values()),
-            ],
-            ["purple", "teal", "gray"],
-        ):
+        for _bars, _stds, _color in zip(_all_bars, _all_stds, _all_colors):
             for _b, _err in zip(_bars, _stds):
                 _ax1.text(
                     _b.get_x() + _b.get_width() / 2,
@@ -3647,10 +4516,10 @@ def _(
                     ha="center",
                     va="bottom",
                     fontweight="bold",
-                    fontsize=9,
+                    fontsize=8,
                     color=_color,
                 )
-        _ax1.legend(loc="center right")
+        _ax1.legend(loc="upper right")
 
         _fig.tight_layout()
         _fig_out = _fig
@@ -3671,22 +4540,33 @@ def _(mo):
 
 @app.cell
 def _(
+    Label,
+    config,
     generate_gcn_dataset,
     mo,
     np,
+    torch,
     train_and_evaluate,
+    translate_cnn_dataset,
     translate_gcn_dataset,
-    translate_mlp_dynamic,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
     ui_alt_conv,
     ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
+    ui_d,
     ui_dropout,
     ui_edge_dropout,
     ui_edge_rewire,
-    ui_hidden,
-    ui_layers,
     ui_lr,
     ui_max_epochs,
     ui_min_epochs,
+    ui_models,
     ui_noise,
     ui_patience,
     ui_rule,
@@ -3698,180 +4578,159 @@ def _(
     ui_wd,
 ):
     dim_sweep_vals = [64, 144, 256]
-    dim_acc_gcn_mean, dim_acc_gcn_std = [], []
-    dim_acc_alt_mean, dim_acc_alt_std = [], []
-    dim_acc_mlp_mean, dim_acc_mlp_std = [], []
 
-    _total_models = len(dim_sweep_vals) * ui_seeds.value * 3
+    def _get_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
+
+    _total_models = (
+        len(dim_sweep_vals)
+        * ui_seeds.value
+        * sum(len(_get_configs(m)[0]) for m in ui_models.value)
+    )
     _models_done = 0
+
+    dim_results = {}
 
     with mo.status.progress_bar(
         total=_total_models, title="Dimension Sweep", subtitle="0 models trained"
     ) as _main_bar:
-        for _d_val in dim_sweep_vals:
-            _a_gcn, _a_alt, _a_mlp = [], [], []
+        for _model_name in ui_models.value:
+            dim_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            _configs, _m_type = _get_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
 
-            for _seed_idx in range(ui_seeds.value):
-                _curr_seed = 42 + _seed_idx
+            for _d_val in dim_sweep_vals:
+                config.data.input_dim = _d_val
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+                    generate_gcn_dataset(
+                        rule=ui_rule.value,
+                        num_samples=ui_samples.value + ui_test_size.value,
+                        save_path="data/_tmp_d.pt",
+                        noise_std=ui_noise.value,
+                        edge_dropout_prob=ui_edge_dropout.value,
+                        edge_rewire_prob=ui_edge_rewire.value,
+                        d=_d_val,
+                        seed=_curr_seed,
+                    )
 
-                generate_gcn_dataset(
-                    rule=ui_rule.value,
-                    num_samples=ui_samples.value + ui_test_size.value,
-                    save_path="data/_tmp_d.pt",
-                    noise_std=ui_noise.value,
-                    edge_dropout_prob=ui_edge_dropout.value,
-                    edge_rewire_prob=ui_edge_rewire.value,
-                    d=_d_val,
-                    seed=_curr_seed,
-                )
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            "data/_tmp_d.pt", "data/_t_pyg_d.pt"
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            "data/_tmp_d.pt", "data/_t_mlp_d.pt"
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_d.pt",
+                            "data/_t_cnn_spectral_d.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_d.pt",
+                            "data/_t_cnn_kamada_d.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "cnn_no_translation":
+                        _raw_data = torch.load("data/_tmp_d.pt", weights_only=False)
+                        _spatial_raw = [
+                            (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
+                        ]
+                        torch.save(_spatial_raw, "data/_tmp_d_spatial.pt")
+                        _data = translate_cnn_dataset(
+                            "data/_tmp_d_spatial.pt",
+                            "data/_t_cnn_no_trans_d.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            "data/_tmp_d.pt", "data/_t_rnn_d.pt"
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            "data/_tmp_d.pt", "data/_t_transformer_d.pt"
+                        )
 
-                _pyg_data = translate_gcn_dataset("data/_tmp_d.pt", "data/_t_pyg_d.pt")
-                _mlp_data = translate_mlp_dynamic("data/_tmp_d.pt", "data/_t_mlp_d.pt")
-
-                _hgcn, _params_gcn, _test_gcn = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="gcn",
-                    alt_conv=ui_alt_conv.value,
-                    d=_d_val,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-
-                _halt, _params_alt, _test_alt = train_and_evaluate(
-                    _pyg_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="alt",
-                    alt_conv=ui_alt_conv.value,
-                    d=_d_val,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-
-                _hmlp, _params_mlp, _test_mlp = train_and_evaluate(
-                    _mlp_data,
-                    hidden_width=ui_hidden.value,
-                    layers=ui_layers.value,
-                    max_epochs=ui_max_epochs.value,
-                    min_epochs=ui_min_epochs.value,
-                    patience=ui_patience.value,
-                    lr=ui_lr.value,
-                    wd=ui_wd.value,
-                    train_split=ui_train_split.value,
-                    val_split=ui_val_split.value,
-                    test_size=ui_test_size.value,
-                    num_samples=ui_samples.value,
-                    model_type="mlp",
-                    alt_conv=ui_alt_conv.value,
-                    d=_d_val,
-                    seed=_curr_seed,
-                    dropout=ui_dropout.value,
-                    batch_size=ui_batch_size.value,
-                )
-                _models_done += 1
-                _main_bar.update(
-                    increment=1,
-                    subtitle=f"{_models_done}/{_total_models} models trained",
-                )
-
-                _a_gcn.append(_test_gcn)
-                _a_alt.append(_test_alt)
-                _a_mlp.append(_test_mlp)
-
-            dim_acc_gcn_mean.append(np.mean(_a_gcn))
-            dim_acc_gcn_std.append(np.std(_a_gcn))
-            dim_acc_alt_mean.append(np.mean(_a_alt))
-            dim_acc_alt_std.append(np.std(_a_alt))
-            dim_acc_mlp_mean.append(np.mean(_a_mlp))
-            dim_acc_mlp_std.append(np.std(_a_mlp))
-    return (
-        dim_acc_alt_mean,
-        dim_acc_alt_std,
-        dim_acc_gcn_mean,
-        dim_acc_gcn_std,
-        dim_acc_mlp_mean,
-        dim_acc_mlp_std,
-        dim_sweep_vals,
-    )
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=ui_samples.value,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=_d_val,
+                        seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+                dim_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                dim_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+    config.data.input_dim = ui_d.value
+    return dim_results, dim_sweep_vals
 
 
 @app.cell
-def _(
-    dim_acc_alt_mean,
-    dim_acc_alt_std,
-    dim_acc_gcn_mean,
-    dim_acc_gcn_std,
-    dim_acc_mlp_mean,
-    dim_acc_mlp_std,
-    dim_sweep_vals,
-    np,
-    plt,
-    ui_alt_conv,
-):
+def _(dim_results, dim_sweep_vals, np, plt, ui_alt_conv):
     _fig, _ax1 = plt.subplots(1, 1, figsize=(8, 4))
     _x = np.array(dim_sweep_vals)
 
-    _m_gcn, _s_gcn = np.array(dim_acc_gcn_mean), np.array(dim_acc_gcn_std)
-    _ax1.plot(_x, _m_gcn, marker="o", color="purple", label="GCN")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_gcn - _s_gcn, 0.0, 1.0),
-        np.clip(_m_gcn + _s_gcn, 0.0, 1.0),
-        color="purple",
-        alpha=0.2,
-    )
+    _colors = {
+        "GCN": "purple",
+        "AltGCN": "teal",
+        "MLP": "gray",
+        "Transformer": "blue",
+        "RNN": "orange",
+        "CNN (Spectral)": "red",
+        "CNN (Kamada)": "darkred",
+        "CNN (No Translation)": "brown",
+    }
 
-    _m_alt, _s_alt = np.array(dim_acc_alt_mean), np.array(dim_acc_alt_std)
-    _ax1.plot(_x, _m_alt, marker="D", color="teal", label=ui_alt_conv.value)
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_alt - _s_alt, 0.0, 1.0),
-        np.clip(_m_alt + _s_alt, 0.0, 1.0),
-        color="teal",
-        alpha=0.2,
-    )
+    for _model_name, _res in dim_results.items():
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+        _color = _colors.get(_model_name, "black")
 
-    _m_mlp, _s_mlp = np.array(dim_acc_mlp_mean), np.array(dim_acc_mlp_std)
-    _ax1.plot(_x, _m_mlp, marker="s", color="gray", label="MLP")
-    _ax1.fill_between(
-        _x,
-        np.clip(_m_mlp - _s_mlp, 0.0, 1.0),
-        np.clip(_m_mlp + _s_mlp, 0.0, 1.0),
-        color="gray",
-        alpha=0.2,
-    )
+        _ax1.plot(_x, _mean, marker="o", color=_color, label=_title)
+        _ax1.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color=_color,
+            alpha=0.2,
+        )
 
     _ax1.set_title("Scalability: Accuracy vs. Vector Dimension")
     _ax1.set_xlabel("Vector Dimension (d)")
@@ -3889,23 +4748,15 @@ def _(
 
 @app.cell
 def _(
-    dim_acc_gcn_mean,
-    dim_acc_gcn_std,
-    dim_acc_mlp_mean,
-    dim_acc_mlp_std,
+    de_results,
+    dim_results,
     dim_sweep_vals,
-    noise_acc_gcn_mean,
-    noise_acc_gcn_std,
-    noise_acc_mlp_mean,
-    noise_acc_mlp_std,
+    noise_results,
     noise_sweep_vals,
     np,
     plt,
-    size_acc_gcn_mean,
-    size_acc_gcn_std,
-    size_acc_mlp_mean,
-    size_acc_mlp_std,
     size_sweep_vals,
+    ui_alt_conv,
 ):
     with plt.rc_context(
         {
@@ -3919,38 +4770,34 @@ def _(
             "lines.linewidth": 3.5,
         }
     ):
-        # ==========================================
+        _colors = {
+            "GCN": "purple",
+            "AltGCN": "teal",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Spectral)": "red",
+            "CNN (Kamada)": "darkred",
+            "CNN (No Translation)": "brown",
+        }
+
         # DATA EFFICIENCY PLOT
-        # ==========================================
         _fig1, _ax1 = plt.subplots(1, 1, figsize=(12, 4.5))
-
         _x_size = np.array(size_sweep_vals)
-        _m_gcn_size, _s_gcn_size = (
-            np.array(size_acc_gcn_mean),
-            np.array(size_acc_gcn_std),
-        )
-        _m_mlp_size, _s_mlp_size = (
-            np.array(size_acc_mlp_mean),
-            np.array(size_acc_mlp_std),
-        )
 
-        _ax1.plot(_x_size, _m_gcn_size, marker="o", color="purple", label="GCN")
-        _ax1.fill_between(
-            _x_size,
-            np.clip(_m_gcn_size - _s_gcn_size, 0.0, 1.0),
-            np.clip(_m_gcn_size + _s_gcn_size, 0.0, 1.0),
-            color="purple",
-            alpha=0.2,
-        )
-
-        _ax1.plot(_x_size, _m_mlp_size, marker="s", color="gray", label="MLP")
-        _ax1.fill_between(
-            _x_size,
-            np.clip(_m_mlp_size - _s_mlp_size, 0.0, 1.0),
-            np.clip(_m_mlp_size + _s_mlp_size, 0.0, 1.0),
-            color="gray",
-            alpha=0.2,
-        )
+        for _model_name, _res in de_results.items():
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _color = _colors.get(_model_name, "black")
+            _ax1.plot(_x_size, _mean, marker="o", color=_color, label=_title)
+            _ax1.fill_between(
+                _x_size,
+                np.clip(_mean - _std, 0.0, 1.0),
+                np.clip(_mean + _std, 0.0, 1.0),
+                color=_color,
+                alpha=0.2,
+            )
 
         _ax1.set_title("Data Efficiency: Accuracy")
         _ax1.set_xlabel("Sample Size")
@@ -3963,38 +4810,23 @@ def _(
         _fig1.tight_layout()
         _fig1.savefig("efficiency_plot.pdf", format="pdf", bbox_inches="tight")
 
-        # ==========================================
         # ROBUSTNESS PLOT
-        # ==========================================
         _fig2, _ax2 = plt.subplots(1, 1, figsize=(10, 4.5))
-
         _x_noise = np.array(noise_sweep_vals)
-        _m_gcn_noise, _s_gcn_noise = (
-            np.array(noise_acc_gcn_mean),
-            np.array(noise_acc_gcn_std),
-        )
-        _m_mlp_noise, _s_mlp_noise = (
-            np.array(noise_acc_mlp_mean),
-            np.array(noise_acc_mlp_std),
-        )
 
-        _ax2.plot(_x_noise, _m_gcn_noise, marker="o", color="purple", label="GCN")
-        _ax2.fill_between(
-            _x_noise,
-            np.clip(_m_gcn_noise - _s_gcn_noise, 0.0, 1.0),
-            np.clip(_m_gcn_noise + _s_gcn_noise, 0.0, 1.0),
-            color="purple",
-            alpha=0.2,
-        )
-
-        _ax2.plot(_x_noise, _m_mlp_noise, marker="s", color="gray", label="MLP")
-        _ax2.fill_between(
-            _x_noise,
-            np.clip(_m_mlp_noise - _s_mlp_noise, 0.0, 1.0),
-            np.clip(_m_mlp_noise + _s_mlp_noise, 0.0, 1.0),
-            color="gray",
-            alpha=0.2,
-        )
+        for _model_name, _res in noise_results.items():
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _color = _colors.get(_model_name, "black")
+            _ax2.plot(_x_noise, _mean, marker="o", color=_color, label=_title)
+            _ax2.fill_between(
+                _x_noise,
+                np.clip(_mean - _std, 0.0, 1.0),
+                np.clip(_mean + _std, 0.0, 1.0),
+                color=_color,
+                alpha=0.2,
+            )
 
         _ax2.set_title("Robustness: Accuracy")
         _ax2.set_xlabel("Noise Std")
@@ -4007,32 +4839,23 @@ def _(
         _fig2.tight_layout()
         _fig2.savefig("robustness_plot.pdf", format="pdf", bbox_inches="tight")
 
-        # ==========================================
         # SCALABILITY PLOT
-        # ==========================================
         _fig3, _ax3 = plt.subplots(1, 1, figsize=(10, 4.5))
-
         _x_dim = np.array(dim_sweep_vals)
-        _m_gcn_dim, _s_gcn_dim = np.array(dim_acc_gcn_mean), np.array(dim_acc_gcn_std)
-        _m_mlp_dim, _s_mlp_dim = np.array(dim_acc_mlp_mean), np.array(dim_acc_mlp_std)
 
-        _ax3.plot(_x_dim, _m_gcn_dim, marker="o", color="purple", label="GCN")
-        _ax3.fill_between(
-            _x_dim,
-            np.clip(_m_gcn_dim - _s_gcn_dim, 0.0, 1.0),
-            np.clip(_m_gcn_dim + _s_gcn_dim, 0.0, 1.0),
-            color="purple",
-            alpha=0.2,
-        )
-
-        _ax3.plot(_x_dim, _m_mlp_dim, marker="s", color="gray", label="MLP")
-        _ax3.fill_between(
-            _x_dim,
-            np.clip(_m_mlp_dim - _s_mlp_dim, 0.0, 1.0),
-            np.clip(_m_mlp_dim + _s_mlp_dim, 0.0, 1.0),
-            color="gray",
-            alpha=0.2,
-        )
+        for _model_name, _res in dim_results.items():
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
+            _color = _colors.get(_model_name, "black")
+            _ax3.plot(_x_dim, _mean, marker="o", color=_color, label=_title)
+            _ax3.fill_between(
+                _x_dim,
+                np.clip(_mean - _std, 0.0, 1.0),
+                np.clip(_mean + _std, 0.0, 1.0),
+                color=_color,
+                alpha=0.2,
+            )
 
         _ax3.set_title("Scalability: Accuracy")
         _ax3.set_xlabel("Vector Dimension (d)")
@@ -4052,252 +4875,180 @@ def _(
 
 @app.cell
 def _(
-    F,
-    GCN,
-    PyGDataLoader,
-    base_pyg_data,
-    copy,
-    mo,
-    torch,
-    ui_batch_size,
-    ui_dropout,
-    ui_hidden,
-    ui_layers,
-    ui_lr,
-    ui_max_epochs,
-    ui_min_epochs,
-    ui_patience,
-    ui_samples,
-    ui_test_size,
-    ui_train_split,
-    ui_val_split,
-    ui_wd,
+    de_results,
+    drop_results,
+    expressivity_results,
+    noise_results,
+    noise_sweep_vals,
+    np,
+    plt,
+    rewire_results,
+    size_sweep_vals,
+    topo_sweep_vals,
 ):
-    num_samples = ui_samples.value
-    test_size = ui_test_size.value
-    train_split = ui_train_split.value
-    val_split = ui_val_split.value
+    with plt.rc_context(
+        {
+            "font.family": "serif",
+            "font.serif": ["Times New Roman"],
+            "axes.titlesize": 10,
+            "axes.labelsize": 10,
+            "font.size": 10,
+            "legend.fontsize": 6,
+            "xtick.labelsize": 8,
+            "ytick.labelsize": 8,
+            "figure.figsize": (3.5, 2.5), 
+            "lines.linewidth": 1.5,
+            "lines.markersize": 4,
+            "grid.alpha": 0.3,
+        }
+    ):
+        # Standardized color palette
+        colors = {
+            "GCN": "purple",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Kamada)": "darkred",
+            "CNN (Spectral)": "red",
+        }
 
-    dataset_len = len(base_pyg_data)
-    total_expected = num_samples + test_size
-    if dataset_len < total_expected:
-        total_expected = dataset_len
-        num_samples = max(1, dataset_len - test_size)
+        def plot_ieee_pdf(
+            results_dict,
+            xlabel,
+            ylabel,
+            filename,
+            global_sweep_vals=None,
+            is_expressivity=False,
+        ):
+            fig, ax = plt.subplots()
 
-    test_data = base_pyg_data[:test_size]
-    train_val_data = base_pyg_data[test_size : test_size + num_samples]
+            for model_name, res in results_dict.items():
+                if model_name not in colors:
+                    continue
 
-    total_split = train_split + val_split
-    train_ratio = train_split / total_split
+                mean = np.array(res["mean_acc"])
+                std = np.array(res["std_acc"])
+                color = colors[model_name]
 
-    train_size = max(1, int(num_samples * train_ratio))
-    val_size = num_samples - train_size
+                # Expressivity uses unique _configs per model. The others use a global sweep array.
+                if is_expressivity:
+                    x = np.array(res["_configs"])
+                else:
+                    x = np.array(global_sweep_vals)
 
-    if val_size < 1:
-        train_size = max(1, train_size - 1)
-        val_size = 1
-
-    generator = torch.Generator().manual_seed(42)
-    train_data, val_data = torch.utils.data.random_split(
-        train_val_data, [train_size, val_size], generator=generator
-    )
-
-    batch_size = ui_batch_size.value
-    train_loader = PyGDataLoader(train_data, batch_size=batch_size, shuffle=True)
-    val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
-    test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
-
-    torch.manual_seed(42)
-    hidden_dims = [ui_hidden.value] * ui_layers.value
-    model = GCN(
-        node_dim=1,
-        hidden_dims=hidden_dims,
-        learning_rate=ui_lr.value,
-        weight_decay=ui_wd.value,
-        dropout=ui_dropout.value,
-    )
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=ui_lr.value, weight_decay=ui_wd.value
-    )
-
-    best_val_loss = float("inf")
-    best_model_state = None
-    patience_counter = 0
-
-    max_epochs = ui_max_epochs.value
-    min_epochs = ui_min_epochs.value
-    patience = ui_patience.value
-
-    with mo.status.progress_bar(
-        total=max_epochs,
-        title="Training GCN Misclassification Analyzer",
-        subtitle="Initializing...",
-    ) as bar:
-        for epoch in range(max_epochs):
-            model.train()
-            epoch_loss = 0
-
-            for batch in train_loader:
-                optimizer.zero_grad()
-                edge_weight = getattr(batch, "edge_weight", None)
-                logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-                y_true = batch.y.float().view(-1, 1)
-
-                loss = F.binary_cross_entropy_with_logits(logits, y_true)
-                loss.backward()
-                optimizer.step()
-                epoch_loss += loss.item()
-
-            model.eval()
-            val_loss = 0
-            all_preds, all_labels = [], []
-            with torch.no_grad():
-                for batch in val_loader:
-                    edge_weight = getattr(batch, "edge_weight", None)
-                    logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-                    y_true = batch.y.float().view(-1, 1)
-
-                    batch_val_loss = F.binary_cross_entropy_with_logits(logits, y_true)
-                    val_loss += batch_val_loss.item()
-
-                    preds = (torch.sigmoid(logits) > 0.5).float()
-                    all_preds.append(preds)
-                    all_labels.append(y_true)
-
-            avg_val_loss = val_loss / len(val_loader)
-            _all_preds_cat = torch.cat(all_preds).cpu().numpy()
-            _all_labels_cat = torch.cat(all_labels).cpu().numpy()
-            _acc = (_all_preds_cat == _all_labels_cat).mean()
-
-            bar.update(
-                increment=1,
-                subtitle=f"Epoch {epoch + 1}/{max_epochs} | Val Loss: {avg_val_loss:.4f} | Val Acc: {_acc:.4f}",
-            )
-
-            min_delta = 1e-4
-
-            if avg_val_loss < (best_val_loss - min_delta):
-                best_val_loss = avg_val_loss
-                best_model_state = copy.deepcopy(model.state_dict())
-                patience_counter = 0
-            else:
-                patience_counter += 1
-
-            if (epoch + 1) >= min_epochs and patience_counter >= patience:
-                bar.update(
-                    subtitle=f"Early stopping triggered! Best Val Loss: {best_val_loss:.4f}"
+                ax.plot(x, mean, marker="o", color=color, label=model_name)
+                ax.fill_between(
+                    x,
+                    np.clip(mean - std, 0.0, 1.0),
+                    np.clip(mean + std, 0.0, 1.0),
+                    color=color,
+                    alpha=0.2,
                 )
-                break
 
-    if best_model_state is not None:
-        model.load_state_dict(best_model_state)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(0, 1.05)
+            ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
 
-    model.eval()
-    failures = []
-    with torch.no_grad():
-        for batch in test_loader:
-            edge_weight = getattr(batch, "edge_weight", None)
-            logits = model(batch.x, batch.edge_index, edge_weight, batch.batch)
-            preds = (torch.sigmoid(logits) > 0.5).float().view(-1)
-            y = batch.y.float().view(-1)
+            # Legend forced to bottom right
+            ax.legend(loc="lower right")
+            ax.grid(True)
 
-            incorrect_mask = preds != y
-            graphs = batch.to_data_list()
+            fig.tight_layout()
+            fig.savefig(filename, format="pdf", bbox_inches="tight")
+            return fig
 
-            for _i, is_incorrect in enumerate(incorrect_mask):
-                if is_incorrect:
-                    failures.append(
-                        {
-                            "graph": graphs[_i].cpu(),
-                            "true_label": int(y[_i].item()),
-                            "pred_label": int(preds[_i].item()),
-                        }
-                    )
+        # 1. Expressivity
+        _fig1 = plot_ieee_pdf(
+            expressivity_results,
+            "Target Parameters",
+            "Test Accuracy",
+            "expressivity.pdf",
+            is_expressivity=True,
+        )
 
-    failure_slider = mo.ui.slider(
-        start=0,
-        stop=max(0, len(failures) - 1),
-        step=1,
-        value=0,
-        label="Inspect Misclassified Graph:",
-    )
+        # 2. Data Efficiency
+        _fig2 = plot_ieee_pdf(
+            de_results,
+            "Sample Size",
+            "Test Accuracy",
+            "data_efficiency.pdf",
+            global_sweep_vals=size_sweep_vals,
+        )
 
-    mo.vstack(
-        [
-            mo.md(
-                f"**Found {len(failures)} misclassified graphs out of {len(test_data)} test samples.**"
-                if failures
-                else "**No failures! All GCN predictions were correct.**"
-            ),
-            failure_slider,
-        ]
-    )
-    return failure_slider, failures
+        # 3. Feature Noise
+        _fig3 = plot_ieee_pdf(
+            noise_results,
+            "Feature Noise Std",
+            "Test Accuracy",
+            "feature_noise.pdf",
+            global_sweep_vals=noise_sweep_vals,
+        )
+
+        # 4. Edge Dropout
+        _fig4 = plot_ieee_pdf(
+            drop_results,
+            "Edge Dropout Probability",
+            "Test Accuracy",
+            "edge_dropout.pdf",
+            global_sweep_vals=topo_sweep_vals,
+        )
+
+        # 5. Edge Rewiring
+        _fig5 = plot_ieee_pdf(
+            rewire_results,
+            "Edge Rewire Probability",
+            "Test Accuracy",
+            "edge_rewiring.pdf",
+            global_sweep_vals=topo_sweep_vals,
+        )
+
+        # 6. FLOPs Placeholder
+        # _fig6 = plot_ieee_pdf(flops_results, "FLOPs", "Test Accuracy", "computational_efficiency.pdf", global_sweep_vals=flops_sweep_vals)
+
+    _fig1, _fig2, _fig3, _fig4, _fig5
+    return (colors,)
 
 
 @app.cell
-def _(failure_slider, failures, mo, nx, plt):
-    def plot_failure(index, misclassified_list):
-        from torch_geometric.utils import to_networkx
+def _(colors, expressivity_results, np, pd):
+    data = []
+    for model_name, res in expressivity_results.items():
+        if model_name not in colors:
+            continue
 
-        if not misclassified_list:
-            return mo.md("Nothing to plot.")
-
-        item = misclassified_list[index]
-        data = item["graph"]
-        G = to_networkx(data, to_undirected=True)
-        features = data.x.squeeze().numpy()
-
-        v_max, v_min = features.max(), features.min()
-        high_thresh = v_max - (v_max - v_min) * 0.15
-        low_thresh = v_min + (v_max - v_min) * 0.15
-
-        colors = []
-        for i in range(data.num_nodes):
-            val = features[i]
-            if val >= high_thresh:
-                colors.append("red")
-            elif val <= low_thresh:
-                colors.append("blue")
-            else:
-                colors.append("lightgray")
-
-        fig, ax = plt.subplots(figsize=(6, 5))
-        pos = nx.spring_layout(G, seed=42)
-        nx.draw(
-            G,
-            pos,
-            ax=ax,
-            node_color=colors,
-            with_labels=True,
-            node_size=400,
-            font_color="white",
-            font_weight="bold",
-        )
-        ax.set_title(
-            f"Failure Case #{index} | True Class: {item['true_label']} | Pred: {item['pred_label']}\nRed: High Top 15%, Blue: Low Bottom 15%"
+        # Determine the target budget used for this model
+        target_budget = (
+            20000
+            if model_name in ["Transformer", "RNN", "CNN (Spectral)", "CNN (Kamada)"]
+            else 10000
         )
 
-        degrees = dict(G.degree())
-        extreme_nodes = [n for n, c in enumerate(colors) if c in ["red", "blue"]]
+        # Find the index of the closest param target in the sweep
+        configs = np.array(res["_configs"])
+        _idx = (np.abs(configs - target_budget)).argmin()
 
-        diag_lines = [
-            f"### Toplogical Diagnostics (Graph {index})",
-            "Notice the degree of the extreme nodes!",
-        ]
-        for n in extreme_nodes:
-            val = features[n]
-            node_type = "High" if val > 8.0 else "Low "
-            diag_lines.append(
-                f"* **Node {n:02d}** ({node_type}) | Feature: `{val:.2f}` | **Degree:** `{degrees[n]}`"
-            )
+        real_params = configs[_idx]
+        mean_acc = res["mean_acc"][_idx]
+        std_acc = res["std_acc"][_idx]
 
-        return mo.hstack(
-            [fig, mo.md("\n".join(diag_lines))], align="center", gap="2rem"
+        acc_str = f"${mean_acc * 100:.1f} \\pm {std_acc * 100:.1f}$"
+        data.append(
+            {
+                "Model": model_name,
+                "Parameters": f"{int(real_params):,}",
+                "Test Accuracy (\%)": acc_str,
+            }
         )
 
-    plot_failure(failure_slider.value, failures)
+    df = pd.DataFrame(data)
+
+    # Modern Pandas (>= 1.3.0) LaTeX export
+    latex_code = df.style.hide(axis="index").to_latex(column_format="llc", hrules=True)
+
+    # Saves the LaTeX code to a file so you can easily copy it
+    with open("main_results_table.tex", "w") as f:
+        f.write(latex_code)
     return
 
 

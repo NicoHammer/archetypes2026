@@ -5,12 +5,11 @@ from dataclasses import dataclass, field
 class DataConfig:
     input_dim: int = 64
     num_samples: int = 1024
-    num_test_samples: int = 2048
+    test_size: int = 1024
     batch_size: int = 32
     num_workers: int = 0
     train_split: float = 0.80
     val_split: float = 0.20
-    test_size: int = 1024
 
 
 @dataclass
@@ -35,7 +34,12 @@ class MLPConfig:
     dropout: float = 0.1
     sweep: dict[int, MLPHyperparams] = field(
         default_factory=lambda: {
-            10_000: MLPHyperparams(hidden_dims=(64, 64)),  # ~8.6K params
+            50: MLPHyperparams(hidden_dims=(1,)),  # 69 params
+            500: MLPHyperparams(hidden_dims=(8,)),  # 545 params
+            1_000: MLPHyperparams(hidden_dims=(16,)),  # 1089 params
+            2_500: MLPHyperparams(hidden_dims=(32, 16)),  # 2721 params
+            5_000: MLPHyperparams(hidden_dims=(64, 16)),  # 5377 params
+            10_000: MLPHyperparams(hidden_dims=(64, 64)),  # 8641 params
         }
     )
 
@@ -73,6 +77,13 @@ class TransformerConfig:
     n_tokens: int = 16  # input_dim must be divisible by n_tokens; 16×4 = 64
     dropout: float = 0.1
     use_mlp: bool = True
+    tokens_per_archetype: dict[str, int] = field(
+        default_factory=lambda: {
+            "sequential": 32,
+            "spatial": 8,
+            "relational": 8,
+        }
+    )
     sweep: dict[int, TransformerHyperparams] = field(
         default_factory=lambda: {
             20_000: TransformerHyperparams(
@@ -95,17 +106,22 @@ class GCNConfig:
     dropout: float = 0.1
     edge_dropout_prob: float = 0.0
     edge_rewire_prob: float = 0.0
+    noise_std: float = 0.0
     sweep: dict[int, GCNHyperparams] = field(
         default_factory=lambda: {
-            50: GCNHyperparams(
-                hidden_dims=(8,), conv_method="GCNConv"
-            ),  # ~50-100 params
+            50: GCNHyperparams(hidden_dims=(8,), conv_method="GCNConv"),  # ~50 params
+            100: GCNHyperparams(
+                hidden_dims=(4, 4, 4), conv_method="GCNConv"
+            ),  # ~ 80 params
+            200: GCNHyperparams(
+                hidden_dims=(8, 8, 8), conv_method="GCNConv"
+            ),  # ~200 params
             500: GCNHyperparams(
                 hidden_dims=(16, 16), conv_method="GCNConv"
             ),  # ~380-500 params
             1_000: GCNHyperparams(
-                hidden_dims=(32, 32), conv_method="GCNConv"
-            ),  # ~1.2K-1.5K params
+                hidden_dims=(16, 16, 16), conv_method="GCNConv"
+            ),  # ~700 params
             2_500: GCNHyperparams(
                 hidden_dims=(32, 32, 32), conv_method="GCNConv"
             ),  # ~2.5K params
@@ -172,6 +188,7 @@ class ProjectConfig:
             25,
             50,
             100,
+            200,
             500,
             1_000,
             2_500,

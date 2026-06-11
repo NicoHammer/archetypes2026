@@ -206,7 +206,16 @@ uv run python -m evaluation.archetype_eval --num-seeds 3 --seed 42
 
 # Additional configuration options
 uv run python -m evaluation.archetype_eval --epochs 10 --batch-size 64 --force-regenerate --accelerator cpu
+
+# Ignore cached evaluation results and force retraining
+uv run python -m evaluation.archetype_eval --force-retrain
 ```
+
+### Results Caching
+To significantly speed up evaluations and interactive sweeps, both the Marimo notebook and the evaluator script implement a unified Results Caching system. When you evaluate a model, its metrics and statistics are cached in `data/.results_cache/` using a deterministic SHA-256 hash of its exact configuration, dataset checksum, and hyperparameter sweep values. 
+* Subsequent evaluations with the identical configuration skip dataset generation, architecture building, and PyTorch Lightning training loops, returning results instantly.
+* Cached evaluations do **not** write new checkpoints to the `logs/` directory.
+* If you need to force a model to retrain (e.g., if you changed an underlying data generation script or the model's forward pass logic manually), you must pass the `--force-retrain` flag to the CLI, or use the `Force Retrain (Ignore Cache)` UI checkbox in the Marimo notebook.
 
 ### Evaluation Statistics & Output Format
 When running evaluations, runs with `"skipped"` status are automatically omitted from both the printed summary and the output CSV. Successful runs are aggregated by `(model, archetype, target_params)` across all seeds to compute:
@@ -214,7 +223,7 @@ When running evaluations, runs with `"skipped"` status are automatically omitted
 * **Standard Deviation**: The sample standard deviation (Bessel's corrected, $N-1$ degrees of freedom).
 * **Upper and Lower Bounds**: The maximum and minimum values observed across the runs.
 
-All numeric values in the CSV table (including aggregated statistics, FLOPs, and parameter counts) are formatted as follows:
+All numeric values in the CSV table (including aggregated statistics, inference and training FLOPs, and parameter counts) are formatted as follows:
 * **Scientific Notation** if their exponent exceeds 2 in magnitude (e.g., `1.000e+03`, `8.641e+03`, `6.518e-03`).
 * **Standard Notation** rounded to 3 decimal places otherwise (e.g., `0.010`, `0.695`, `100`).
 

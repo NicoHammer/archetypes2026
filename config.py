@@ -57,7 +57,13 @@ class RNNConfig:
     dropout: float = 0.1
     sweep: dict[int, RNNHyperparams] = field(
         default_factory=lambda: {
-            20_000: RNNHyperparams(hidden_dim=64, num_layers=1),
+            100: RNNHyperparams(hidden_dim=4),
+            500: RNNHyperparams(hidden_dim=9),
+            1_000: RNNHyperparams(hidden_dim=14),
+            2_500: RNNHyperparams(hidden_dim=23),
+            5_000: RNNHyperparams(hidden_dim=33),
+            10_000: RNNHyperparams(hidden_dim=48),
+            20_000: RNNHyperparams(hidden_dim=69),
         }
     )
 
@@ -89,6 +95,9 @@ class TransformerConfig:
             20_000: TransformerHyperparams(
                 d_model=48, n_heads=4, n_layers=2, dim_feedforward=0
             ),  # ~15.8K params
+            30_000: TransformerHyperparams(
+                d_model=48, n_heads=4, n_layers=3, dim_feedforward=0
+            ),  # ~28.8k params
         }
     )
 
@@ -109,9 +118,7 @@ class GCNConfig:
     noise_std: float = 0.0
     sweep: dict[int, GCNHyperparams] = field(
         default_factory=lambda: {
-            50: GCNHyperparams(
-                hidden_dims=(8,), conv_method="GCNConv"
-            ),  # ~50 params
+            50: GCNHyperparams(hidden_dims=(8,), conv_method="GCNConv"),  # ~50 params
             100: GCNHyperparams(
                 hidden_dims=(4, 4, 4), conv_method="GCNConv"
             ),  # ~ 80 params
@@ -206,6 +213,7 @@ class ProjectConfig:
             5_000,
             10_000,
             20_000,
+            30_000,
             50_000,
             100_000,
         ]

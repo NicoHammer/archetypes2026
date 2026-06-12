@@ -29,6 +29,7 @@ def _():
     if repo_root_str not in sys.path:
         sys.path.insert(0, repo_root_str)
 
+    import copy
     import hashlib
     import json
     import math
@@ -41,6 +42,7 @@ def _():
     import networkx as nx
     import numpy as np
     from lightning.pytorch.callbacks.early_stopping import EarlyStopping
+    from ptflops import get_model_complexity_info
 
     from config import config
     from data_generation.label import Label
@@ -50,7 +52,7 @@ def _():
     from models.mlp import MLP
     from models.rnn import RNN
     from models.transformer import Transformer
-    from translation.to_cnn import translate_cnn_dataset
+    from translation.to_cnn import graph_grid_layout, translate_cnn_dataset
     from translation.to_gcn import translate_gcn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
     from translation.to_rnn import translate_rnn_dataset
@@ -74,7 +76,10 @@ def _():
         StdDataLoader,
         Transformer,
         config,
+        copy,
+        get_model_complexity_info,
         global_add_pool,
+        graph_grid_layout,
         hashlib,
         json,
         math,
@@ -86,6 +91,7 @@ def _():
         pd,
         pl,
         plt,
+        sys,
         torch,
         translate_cnn_dataset,
         translate_gcn_dataset,
@@ -445,7 +451,7 @@ def _(mo):
 
 
 @app.cell
-def _(Enum, Label, mo, np, nx, torch, warnings):
+def _(Enum, Label, graph_grid_layout, mo, np, nx, torch, warnings):
     class TopologyRule(Enum):
         # isomorphic graphs
         V1_ISOMORPHIC_FEATURE_CLUSTERS = (
@@ -495,8 +501,8 @@ def _(Enum, Label, mo, np, nx, torch, warnings):
         )
         V16_BIPARTITE_COLLISION = "Bipartite Spectral Collapse"
         V17_TRANSFORMER_TRAP = "Isomorphic Gram Matrix (Cycle Swap)"
-        V18_ANTI_GCN_ISOMORPHISM_TRAP = "Cube Automorphism (GCN Anti-Archetype)"
-        V19_SPECTRAL_ISOMORPHISM = "Circular Ladder Automorphism (Gram Matrix Leak)"
+        V18_AUTOMORPHISM = "Cube Automorphism"
+        V19_SPECTRAL_ISOMORPHISM = "Circular Ladder Automorphism"
         V20_DIRECTED_ECHO = "Asymmetric Twin Echo (Directed Path Trap)"
         V21_UNDIRECTED_ANCHOR = "Undirected Mirage (Weak-Backbone Laplacian Trap)"
         V22_INFORMATION_BOTTLENECK = "Information Bottleneck (The Spy)"
@@ -531,8 +537,6 @@ def _(Enum, Label, mo, np, nx, torch, warnings):
                 )
 
             try:
-                from translation.to_cnn import graph_grid_layout
-
                 img1 = graph_grid_layout(
                     mat_2d_1, torch.diag(matrix1.view(N, N)), graphMode="spectral"
                 )
@@ -1220,7 +1224,7 @@ def _(Enum, Label, mo, np, nx, torch, warnings):
                 shuffled_features[4:] = base_features[4:]
                 base_features = shuffled_features
 
-            elif self.rule == TopologyRule.V18_ANTI_GCN_ISOMORPHISM_TRAP:
+            elif self.rule == TopologyRule.V18_AUTOMORPHISM:
                 G = nx.cubical_graph()
                 nx.set_edge_attributes(G, 1.0, "weight")
                 base_features = (
@@ -2466,6 +2470,7 @@ def _(
     StdDataLoader,
     Transformer,
     config,
+    copy,
     global_add_pool,
     hashlib,
     json,
@@ -2760,8 +2765,6 @@ def _(
                     self.history["val_loss"].append(v_loss)
                     if v_loss < self.best_val_loss:
                         self.best_val_loss = v_loss
-                        import copy
-
                         self.best_model_state = copy.deepcopy(pl_module.state_dict())
                 else:
                     v_loss = 0.0
@@ -2818,7 +2821,7 @@ def _(
         torch.save(results, cache_path)
         return results
 
-    return (train_and_evaluate,)
+    return AltGCN, train_and_evaluate
 
 
 @app.cell(hide_code=True)
@@ -3377,6 +3380,8 @@ def _(
                 "_configs": [],
                 "mean_acc": [],
                 "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
             }
 
             for _target_params in _configs:
@@ -3414,6 +3419,8 @@ def _(
                     np.mean(_seed_accs)
                 )
                 expressivity_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                expressivity_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                expressivity_results[_model_name]["max_acc"].append(np.max(_seed_accs))
     return (expressivity_results,)
 
 
@@ -3453,8 +3460,8 @@ def _(expressivity_results, np, plt, ui_alt_conv):
             alpha=0.2,
         )
 
-    _ax.set_title("Expressivity Sweep: Accuracy vs. Target Params")
-    _ax.set_xlabel("Target Parameters")
+    _ax.set_title("Expressivity Sweep: Accuracy vs. # of Trainable Parameters")
+    _ax.set_xlabel("# of Trainable Parameters")
     _ax.set_ylabel("Test Accuracy")
     _ax.set_ylim(0, 1.05)
     _ax.set_xscale("log")
@@ -3513,9 +3520,9 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    max_feature = 100.0
-    num_noise_steps = 5
-    noise_sweep_vals = [0.0] + np.geomspace(1.0, max_feature, num_noise_steps).tolist()
+    max_diff = 100.0
+    _num_noise_steps = 5
+    noise_sweep_vals = [0.0] + np.geomspace(1.0, max_diff, _num_noise_steps).tolist()
 
     def _get_configs(_model_name):
         if _model_name == "GCN":
@@ -3733,7 +3740,11 @@ def _(
     ui_val_split,
     ui_wd,
 ):
-    topo_sweep_vals = [0.0, 0.01, 0.02, 0.05, 0.1]
+    max_noise = 0.25
+    _num_noise_steps = 5
+    topo_sweep_vals = [0.0] + np.geomspace(
+        max_noise / _num_noise_steps, max_noise, _num_noise_steps
+    ).tolist()
 
     def _get_configs(_model_name):
         if _model_name == "GCN":
@@ -4438,7 +4449,6 @@ def _(
 
 @app.cell
 def _(
-    i,
     mo,
     np,
     plt,
@@ -4485,7 +4495,7 @@ def _(
             _color = _colors.get(_model_name, "black")
 
             _bars = _ax1.bar(
-                _x + offsets[i],
+                _x + offsets[_i],
                 _mean,
                 _w,
                 yerr=_std,
@@ -4746,6 +4756,14 @@ def _(dim_results, dim_sweep_vals, np, plt, ui_alt_conv):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 11. Poster Plots
+    """)
+    return
+
+
 @app.cell
 def _(
     de_results,
@@ -4873,11 +4891,256 @@ def _(
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 12. FLOPs
+    """)
+    return
+
+
+@app.cell
+def _(
+    AltGCN,
+    CNN,
+    GATConv,
+    GCN,
+    GCNConv,
+    GraphConv,
+    MLP,
+    PyGDataLoader,
+    RNN,
+    SAGEConv,
+    StdDataLoader,
+    Transformer,
+    base_cnn_spectral_data,
+    base_mlp_data,
+    base_pyg_data,
+    base_rnn_data,
+    base_transformer_data,
+    config,
+    expressivity_results,
+    get_model_complexity_info,
+    os,
+    sys,
+    torch,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
+    warnings,
+):
+    flops_results = {}
+
+    def pyg_flops_counter_hook(module, input, output):
+        try:
+            args = (
+                input[0]
+                if (
+                    isinstance(input, tuple)
+                    and len(input) == 1
+                    and isinstance(input[0], tuple)
+                )
+                else input
+            )
+            x = args[0]
+            edge_index = args[1]
+            if isinstance(x, torch.Tensor) and isinstance(edge_index, torch.Tensor):
+                N = x.size(0)
+                E = edge_index.size(1)
+                in_c = getattr(module, "in_channels", x.size(-1))
+                out_c = getattr(module, "out_channels", output.size(-1))
+                # FPOs analytically counted: dense matrix mul + sparse message passing
+                module.__flops__ += int(N * in_c * out_c + E * out_c)
+        except Exception as e:
+            print(f"PyG Hook Error: {e}")
+
+    from models.transformer import AttentionOnlyEncoderLayer
+
+    def transformer_attn_hook(module, input, output):
+        try:
+            args = (
+                input[0]
+                if (
+                    isinstance(input, tuple)
+                    and len(input) == 1
+                    and isinstance(input[0], tuple)
+                )
+                else input
+            )
+            src = args[0]
+            if isinstance(src, torch.Tensor):
+                N = src.size(1)
+                C = src.size(2)
+                # Q, K, V, and Output Projections (4 * N * C^2) + Attention Matrix (2 * N^2 * C)
+                macs = (4 * N * (C**2)) + (2 * (N**2) * C)
+                module.__flops__ += int(macs)
+        except Exception as e:
+            print(f"Transformer Hook Error: {e}")
+
+    pyg_batch = next(iter(PyGDataLoader([base_pyg_data[0]], batch_size=1)))
+    mlp_batch = next(iter(StdDataLoader([base_mlp_data[0]], batch_size=1)))
+    cnn_batch = next(iter(StdDataLoader([base_cnn_spectral_data[0]], batch_size=1)))
+    rnn_batch = next(iter(StdDataLoader([base_rnn_data[0]], batch_size=1)))
+    tf_batch = next(iter(StdDataLoader([base_transformer_data[0]], batch_size=1)))
+
+    for _model_name, _res in expressivity_results.items():
+        flops_results[_model_name] = {
+            "_configs": [],
+            "mean_acc": _res["mean_acc"],
+            "std_acc": _res["std_acc"],
+        }
+
+        options = []
+        if _model_name == "GCN" or _model_name == "AltGCN":
+            options = ui_config_gcn.options
+        elif _model_name == "MLP":
+            options = ui_config_mlp.options
+        elif "CNN" in _model_name:
+            options = ui_config_cnn.options
+        elif _model_name == "RNN":
+            options = ui_config_rnn.options
+        elif _model_name == "Transformer":
+            options = ui_config_transformer.options
+
+        for target_params in options:
+            tp = int(target_params)
+            model = None
+
+            if _model_name in ["GCN", "AltGCN"]:
+                if tp in config.gcn.sweep:
+                    hyperparams = config.gcn.sweep[tp]
+
+                    ModelClass = GCN if _model_name == "GCN" else AltGCN
+
+                    model = ModelClass(
+                        node_dim=1,
+                        hidden_dims=hyperparams.hidden_dims,
+                        learning_rate=config.training.learning_rate,
+                        weight_decay=config.training.weight_decay,
+                    )
+
+            elif _model_name == "MLP":
+                if tp in config.mlp.sweep:
+                    hyperparams = config.mlp.sweep[tp]
+                    model = MLP(
+                        input_dim=64,
+                        hidden_dims=hyperparams.hidden_dims,
+                        learning_rate=config.training.learning_rate,
+                        weight_decay=config.training.weight_decay,
+                    )
+
+            elif "CNN" in _model_name:
+                if tp in config.cnn.sweep:
+                    hyperparams = config.cnn.sweep[tp]
+                    model = CNN(
+                        in_channels=1,
+                        hidden_dims=hyperparams.hidden_dims,
+                        learning_rate=config.training.learning_rate,
+                        weight_decay=config.training.weight_decay,
+                    )
+
+            elif _model_name == "RNN":
+                if tp in config.rnn.sweep:
+                    hyperparams = config.rnn.sweep[tp]
+                    model = RNN(
+                        input_dim=64,
+                        hidden_dim=hyperparams.hidden_dim,
+                        num_layers=hyperparams.num_layers,
+                        archetype="relational",
+                        learning_rate=config.training.learning_rate,
+                        weight_decay=config.training.weight_decay,
+                    )
+
+            elif _model_name == "Transformer":
+                if tp in config.transformer.sweep:
+                    hyperparams = config.transformer.sweep[tp]
+                    model = Transformer(
+                        input_dim=64,
+                        n_tokens=8,
+                        d_model=hyperparams.d_model,
+                        n_heads=hyperparams.n_heads,
+                        n_layers=hyperparams.n_layers,
+                        dim_feedforward=hyperparams.dim_feedforward,
+                        learning_rate=config.training.learning_rate,
+                        weight_decay=config.training.weight_decay,
+                    )
+
+            if model is not None:
+                model.eval()
+                model.cpu()
+
+                if _model_name in ["GCN", "AltGCN"]:
+
+                    def input_constructor(_):
+                        return {
+                            "x": pyg_batch.x,
+                            "edge_index": pyg_batch.edge_index,
+                            "edge_weight": getattr(pyg_batch, "edge_weight", None),
+                            "batch": getattr(pyg_batch, "batch", None),
+                        }
+                elif _model_name == "MLP":
+
+                    def input_constructor(_):
+                        return {"x": mlp_batch[0]}
+                elif "CNN" in _model_name:
+
+                    def input_constructor(_):
+                        return {"x": cnn_batch[0]}
+                elif _model_name == "RNN":
+
+                    def input_constructor(_):
+                        return {"x": rnn_batch[0]}
+                elif _model_name == "Transformer":
+
+                    def input_constructor(_):
+                        return {"x": tf_batch[0]}
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    with open(os.devnull, "w") as devnull:
+                        old_stdout = sys.stdout
+                        sys.stdout = devnull
+                        try:
+                            macs, params = get_model_complexity_info(
+                                model,
+                                (1,),  # dummy tuple, bypassed by input_constructor
+                                as_strings=False,
+                                print_per_layer_stat=False,
+                                input_constructor=input_constructor,
+                                custom_modules_hooks={
+                                    GCNConv: pyg_flops_counter_hook,
+                                    GATConv: pyg_flops_counter_hook,
+                                    SAGEConv: pyg_flops_counter_hook,
+                                    GraphConv: pyg_flops_counter_hook,
+                                    AttentionOnlyEncoderLayer: transformer_attn_hook,
+                                },
+                            )
+                        finally:
+                            sys.stdout = old_stdout
+
+                # Green AI Standard: 1 MAC = 2 FLOPs
+                flops_results[_model_name]["_configs"].append(macs * 2)
+            else:
+                flops_results[_model_name]["_configs"].append(None)
+    return (flops_results,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 13. Research Paper Plots
+    """)
+    return
+
+
 @app.cell
 def _(
     de_results,
     drop_results,
     expressivity_results,
+    flops_results,
     noise_results,
     noise_sweep_vals,
     np,
@@ -4893,16 +5156,15 @@ def _(
             "axes.titlesize": 10,
             "axes.labelsize": 10,
             "font.size": 10,
-            "legend.fontsize": 6,
+            "legend.fontsize": 4,
             "xtick.labelsize": 8,
             "ytick.labelsize": 8,
-            "figure.figsize": (3.5, 2.5), 
+            "figure.figsize": (3.5, 2.5),
             "lines.linewidth": 1.5,
             "lines.markersize": 4,
             "grid.alpha": 0.3,
         }
     ):
-        # Standardized color palette
         colors = {
             "GCN": "purple",
             "MLP": "gray",
@@ -4919,6 +5181,7 @@ def _(
             filename,
             global_sweep_vals=None,
             is_expressivity=False,
+            x_log=False,
         ):
             fig, ax = plt.subplots()
 
@@ -4930,7 +5193,6 @@ def _(
                 std = np.array(res["std_acc"])
                 color = colors[model_name]
 
-                # Expressivity uses unique _configs per model. The others use a global sweep array.
                 if is_expressivity:
                     x = np.array(res["_configs"])
                 else:
@@ -4945,12 +5207,14 @@ def _(
                     alpha=0.2,
                 )
 
+            if x_log:
+                ax.set_xscale("log")
+
             ax.set_xlabel(xlabel)
             ax.set_ylabel(ylabel)
             ax.set_ylim(0, 1.05)
             ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
 
-            # Legend forced to bottom right
             ax.legend(loc="lower right")
             ax.grid(True)
 
@@ -4961,10 +5225,11 @@ def _(
         # 1. Expressivity
         _fig1 = plot_ieee_pdf(
             expressivity_results,
-            "Target Parameters",
+            "# of Trainable Parameters",
             "Test Accuracy",
             "expressivity.pdf",
             is_expressivity=True,
+            x_log=True,
         )
 
         # 2. Data Efficiency
@@ -4974,12 +5239,13 @@ def _(
             "Test Accuracy",
             "data_efficiency.pdf",
             global_sweep_vals=size_sweep_vals,
+            x_log=True,
         )
 
         # 3. Feature Noise
         _fig3 = plot_ieee_pdf(
             noise_results,
-            "Feature Noise Std",
+            "Feature Noise $\sigma$",
             "Test Accuracy",
             "feature_noise.pdf",
             global_sweep_vals=noise_sweep_vals,
@@ -5003,52 +5269,407 @@ def _(
             global_sweep_vals=topo_sweep_vals,
         )
 
-        # 6. FLOPs Placeholder
-        # _fig6 = plot_ieee_pdf(flops_results, "FLOPs", "Test Accuracy", "computational_efficiency.pdf", global_sweep_vals=flops_sweep_vals)
+        # 6. FLOPs Plot
+        _fig6 = plot_ieee_pdf(
+            flops_results,
+            "Inference FLOPs",
+            "Test Accuracy",
+            "computational_efficiency.pdf",
+            is_expressivity=True,
+            x_log=True,
+        )
 
-    _fig1, _fig2, _fig3, _fig4, _fig5
+    _fig1, _fig2, _fig3, _fig4, _fig5, _fig6
     return (colors,)
 
 
 @app.cell
-def _(colors, expressivity_results, np, pd):
+def _(colors, expressivity_results, pd):
     data = []
-    for model_name, res in expressivity_results.items():
-        if model_name not in colors:
+    for _model_name, _res in expressivity_results.items():
+        if _model_name not in colors:
             continue
 
-        # Determine the target budget used for this model
-        target_budget = (
-            20000
-            if model_name in ["Transformer", "RNN", "CNN (Spectral)", "CNN (Kamada)"]
-            else 10000
-        )
+        for real_params, mean_acc, std_acc, min_acc, max_acc in zip(
+            _res["_configs"],
+            _res["mean_acc"],
+            _res["std_acc"],
+            _res.get("min_acc", []),
+            _res.get("max_acc", []),
+        ):
+            _p_int = int(real_params)
 
-        # Find the index of the closest param target in the sweep
-        configs = np.array(res["_configs"])
-        _idx = (np.abs(configs - target_budget)).argmin()
+            if mean_acc >= 0.90:
+                acc_str = f"$\\mathbf{{{mean_acc * 100:.1f} \\pm {std_acc * 100:.1f}}}$"
+                min_max_str = (
+                    f"$\\mathbf{{[{min_acc * 100:.1f}, {max_acc * 100:.1f}]}}$"
+                )
+            else:
+                acc_str = f"${mean_acc * 100:.1f} \\pm {std_acc * 100:.1f}$"
+                min_max_str = f"$[{min_acc * 100:.1f}, {max_acc * 100:.1f}]$"
 
-        real_params = configs[_idx]
-        mean_acc = res["mean_acc"][_idx]
-        std_acc = res["std_acc"][_idx]
-
-        acc_str = f"${mean_acc * 100:.1f} \\pm {std_acc * 100:.1f}$"
-        data.append(
-            {
-                "Model": model_name,
-                "Parameters": f"{int(real_params):,}",
-                "Test Accuracy (\%)": acc_str,
-            }
-        )
+            data.append(
+                {
+                    "Model": _model_name,
+                    "# of Trainable Parameters": f"{_p_int:,}",
+                    "_sort_params": _p_int,
+                    "Test Accuracy (\%)": acc_str,
+                    "Range (\%)": min_max_str,
+                }
+            )
 
     df = pd.DataFrame(data)
 
-    # Modern Pandas (>= 1.3.0) LaTeX export
-    latex_code = df.style.hide(axis="index").to_latex(column_format="llc", hrules=True)
+    df = df.sort_values(by=["Model", "_sort_params"])
+    df = df.drop(columns=["_sort_params"])
 
-    # Saves the LaTeX code to a file so you can easily copy it
+    df = df.set_index(["Model", "# of Trainable Parameters"])
+
+    latex_code = df.style.to_latex(
+        column_format="llcc",
+        hrules=True,
+        multirow_align="c",
+        clines="skip-last;data",
+    )
+
+    lines = latex_code.split("\n")
+    for i, line in enumerate(lines):
+        if "Test Accuracy" in line and "Range" in line and line.startswith(" &"):
+            if i + 1 < len(lines) and "Model" in lines[i + 1]:
+                lines[i] = (
+                    "Model & \\# of Trainable Parameters & Test Accuracy (\\%) & Range (\\%) \\\\"
+                )
+                lines.pop(i + 1)
+                break
+    latex_code = "\n".join(lines)
+
+    latex_code = latex_code.replace("\\cline{1-4}", "\\midrule")
+
+    latex_code = latex_code.replace("\\midrule\n\\bottomrule", "\\bottomrule")
+
     with open("main_results_table.tex", "w") as f:
         f.write(latex_code)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 14. Ablation Studies (Appendix)
+    """)
+    return
+
+
+@app.cell
+def _(
+    generate_gcn_dataset,
+    mo,
+    np,
+    plt,
+    train_and_evaluate,
+    translate_gcn_dataset,
+    ui_alt_conv,
+    ui_batch_size,
+    ui_d,
+    ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
+    ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_noise,
+    ui_patience,
+    ui_rule,
+    ui_samples,
+    ui_seeds,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
+    ui_wd,
+):
+    _target_params = 100
+    _m_type = "gcn"
+
+    _size_sweep_vals = [2**i for i in range(5, 13)]  # 32 to 4096
+    _num_noise_steps = 5
+    _noise_sweep_vals = [0.0] + np.geomspace(1.0, 100.0, _num_noise_steps).tolist()
+    _max_noise = 0.25
+    _topo_sweep_vals = [0.0] + np.geomspace(
+        _max_noise / _num_noise_steps, _max_noise, _num_noise_steps
+    ).tolist()
+
+    _de_res = {"mean_acc": [], "std_acc": []}
+    _noise_res = {"mean_acc": [], "std_acc": []}
+    _drop_res = {"mean_acc": [], "std_acc": []}
+    _rewire_res = {"mean_acc": [], "std_acc": []}
+
+    _total_runs = (
+        len(_size_sweep_vals) + len(_noise_sweep_vals) + len(_topo_sweep_vals) * 2
+    ) * ui_seeds.value
+
+    _runs_done = 0
+
+    with mo.status.progress_bar(
+        total=_total_runs, title="GCN Ablation Sweeps (100 Params)"
+    ) as _bar:
+        # 1. Data Efficiency
+        for _s in _size_sweep_vals:
+            _accs = []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=_s + ui_test_size.value,
+                    save_path=f"data/_tmp_a_s_{_curr_seed}.pt",
+                    noise_std=ui_noise.value,
+                    edge_dropout_prob=ui_edge_dropout.value,
+                    edge_rewire_prob=ui_edge_rewire.value,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _data = translate_gcn_dataset(
+                    f"data/_tmp_a_s_{_curr_seed}.pt",
+                    f"data/_t_a_s_{_curr_seed}.pt",
+                )
+                _, _, _acc = train_and_evaluate(
+                    dataset=_data,
+                    _target_params=_target_params,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=_s,
+                    model_type=_m_type,
+                    alt_conv=ui_alt_conv.value,
+                    d=ui_d.value,
+                    seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _accs.append(_acc)
+                _runs_done += 1
+                _bar.update(1, subtitle=f"Data Efficiency: {_runs_done}/{_total_runs}")
+            _de_res["mean_acc"].append(np.mean(_accs))
+            _de_res["std_acc"].append(np.std(_accs))
+
+        # 2. Noise Sweep
+        for _n in _noise_sweep_vals:
+            _accs = []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
+                    save_path=f"data/_tmp_a_n_{_curr_seed}.pt",
+                    noise_std=_n,
+                    edge_dropout_prob=ui_edge_dropout.value,
+                    edge_rewire_prob=ui_edge_rewire.value,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _data = translate_gcn_dataset(
+                    f"data/_tmp_a_n_{_curr_seed}.pt",
+                    f"data/_t_a_n_{_curr_seed}.pt",
+                )
+                _, _, _acc = train_and_evaluate(
+                    dataset=_data,
+                    _target_params=_target_params,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    model_type=_m_type,
+                    alt_conv=ui_alt_conv.value,
+                    d=ui_d.value,
+                    seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _accs.append(_acc)
+                _runs_done += 1
+                _bar.update(1, subtitle=f"Noise Sweep: {_runs_done}/{_total_runs}")
+            _noise_res["mean_acc"].append(np.mean(_accs))
+            _noise_res["std_acc"].append(np.std(_accs))
+
+        # 3. Edge Dropout
+        for _t in _topo_sweep_vals:
+            _accs = []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
+                    save_path=f"data/_tmp_a_d_{_curr_seed}.pt",
+                    noise_std=ui_noise.value,
+                    edge_dropout_prob=_t,
+                    edge_rewire_prob=0.0,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _data = translate_gcn_dataset(
+                    f"data/_tmp_a_d_{_curr_seed}.pt",
+                    f"data/_t_a_d_{_curr_seed}.pt",
+                )
+                _, _, _acc = train_and_evaluate(
+                    dataset=_data,
+                    _target_params=_target_params,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    model_type=_m_type,
+                    alt_conv=ui_alt_conv.value,
+                    d=ui_d.value,
+                    seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _accs.append(_acc)
+                _runs_done += 1
+                _bar.update(1, subtitle=f"Dropout Sweep: {_runs_done}/{_total_runs}")
+            _drop_res["mean_acc"].append(np.mean(_accs))
+            _drop_res["std_acc"].append(np.std(_accs))
+
+        # 4. Edge Rewiring
+        for _t in _topo_sweep_vals:
+            _accs = []
+            for _seed_idx in range(ui_seeds.value):
+                _curr_seed = 42 + _seed_idx
+                generate_gcn_dataset(
+                    rule=ui_rule.value,
+                    num_samples=ui_samples.value + ui_test_size.value,
+                    save_path=f"data/_tmp_a_r_{_curr_seed}.pt",
+                    noise_std=ui_noise.value,
+                    edge_dropout_prob=0.0,
+                    edge_rewire_prob=_t,
+                    d=ui_d.value,
+                    seed=_curr_seed,
+                )
+                _data = translate_gcn_dataset(
+                    f"data/_tmp_a_r_{_curr_seed}.pt",
+                    f"data/_t_a_r_{_curr_seed}.pt",
+                )
+                _, _, _acc = train_and_evaluate(
+                    dataset=_data,
+                    _target_params=_target_params,
+                    max_epochs=ui_max_epochs.value,
+                    min_epochs=ui_min_epochs.value,
+                    patience=ui_patience.value,
+                    lr=ui_lr.value,
+                    wd=ui_wd.value,
+                    train_split=ui_train_split.value,
+                    val_split=ui_val_split.value,
+                    test_size=ui_test_size.value,
+                    num_samples=ui_samples.value,
+                    model_type=_m_type,
+                    alt_conv=ui_alt_conv.value,
+                    d=ui_d.value,
+                    seed=42,
+                    dropout=ui_dropout.value,
+                    batch_size=ui_batch_size.value,
+                )
+                _accs.append(_acc)
+                _runs_done += 1
+                _bar.update(1, subtitle=f"Rewire Sweep: {_runs_done}/{_total_runs}")
+            _rewire_res["mean_acc"].append(np.mean(_accs))
+            _rewire_res["std_acc"].append(np.std(_accs))
+
+    _fig, _axs = plt.subplots(2, 2, figsize=(7.16, 5.0))
+    _plot_configs = [
+        (
+            _axs[0, 0],
+            _de_res,
+            _size_sweep_vals,
+            "Sample Size",
+            "Test Accuracy",
+            True,
+        ),
+        (
+            _axs[0, 1],
+            _noise_res,
+            _noise_sweep_vals,
+            "Feature Noise $\sigma$",
+            "",
+            False,
+        ),
+        (
+            _axs[1, 0],
+            _drop_res,
+            _topo_sweep_vals,
+            "Edge Dropout Probability",
+            "Test Accuracy",
+            False,
+        ),
+        (
+            _axs[1, 1],
+            _rewire_res,
+            _topo_sweep_vals,
+            "Edge Rewire Probability",
+            "",
+            False,
+        ),
+    ]
+
+    for _ax, _res, _x_vals, _xlabel, _ylabel, _x_log in _plot_configs:
+        _mean = np.array(_res["mean_acc"])
+        _std = np.array(_res["std_acc"])
+        _x = np.array(_x_vals)
+
+        _ax.plot(
+            _x,
+            _mean,
+            marker="o",
+            color="purple",
+            label="GCN",
+            markersize=3,
+            linewidth=1.5,
+        )
+        _ax.fill_between(
+            _x,
+            np.clip(_mean - _std, 0.0, 1.0),
+            np.clip(_mean + _std, 0.0, 1.0),
+            color="purple",
+            alpha=0.2,
+        )
+
+        if _x_log:
+            _ax.set_xscale("log")
+
+        _ax.set_xlabel(_xlabel)
+        if _ylabel:
+            _ax.set_ylabel(_ylabel)
+        _ax.set_ylim(0, 1.05)
+        _ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
+        _ax.grid(True, alpha=0.3)
+
+    _handles, _labels = _axs[0, 0].get_legend_handles_labels()
+    _fig.legend(
+        _handles,
+        _labels,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 1.08),
+        ncol=2,
+        fontsize=8,
+        frameon=False,
+    )
+
+    _fig.tight_layout()
+    _fig.savefig("ablation_studies_grid.pdf", format="pdf", bbox_inches="tight")
+    _fig
     return
 
 

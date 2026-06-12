@@ -15,8 +15,11 @@ import torch
 from joblib import Parallel, delayed
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import CSVLogger
+from lightning.pytorch.utilities.model_summary import ModelSummary
+from ptflops import get_model_complexity_info
 from torch.utils.data import DataLoader, Dataset, random_split
 from torch_geometric.loader import DataLoader as PyGDataLoader
+from torch_geometric.nn import GATConv, GCNConv, GraphConv, SAGEConv
 
 from config import config
 from data_generation.cnn_gen import generate_cnn_dataset
@@ -35,7 +38,7 @@ from models.cnn import CNN, SimpleCNN
 from models.gcn import GCN
 from models.mlp import MLP
 from models.rnn import RNN
-from models.transformer import Transformer
+from models.transformer import AttentionOnlyEncoderLayer, Transformer
 from translation.to_cnn import translate_cnn_dataset
 from translation.to_gcn import translate_gcn_dataset
 from translation.to_mlp_example import translate_mlp_example_dataset
@@ -431,13 +434,13 @@ def _ensure_translated_dataset(
     num_samples = config.data.num_samples
 
     if archetype == "mlp_example":
-        raw_path = data_dir / f"mlp_example_raw_seed{seed}.pt"
+        raw_path = data_dir / f"mlp_example_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_mlp_example_dataset(
                 save_path=raw_path, n=config.data.input_dim, seed=seed
             )
     elif archetype == "relational":
-        raw_path = data_dir / f"relational_raw_seed{seed}.pt"
+        raw_path = data_dir / f"relational_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_gcn_dataset(
                 save_path=raw_path,
@@ -446,11 +449,11 @@ def _ensure_translated_dataset(
                 noise_std=config.gcn.noise_std,
             )
     elif archetype == "spatial":
-        raw_path = data_dir / f"spatial_raw_seed{seed}.pt"
+        raw_path = data_dir / f"spatial_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
     elif archetype == "transformer":
-        raw_path = data_dir / f"transformer_raw_seed{seed}.pt"
+        raw_path = data_dir / f"transformer_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_transformer_dataset(
                 save_path=raw_path,
@@ -459,7 +462,7 @@ def _ensure_translated_dataset(
                 seed=seed,
             )
     elif archetype == "sequential":
-        raw_path = data_dir / f"rnn_raw_seed{seed}.pt"
+        raw_path = data_dir / f"rnn_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             from data_generation.rnn_gen import generate_rnn_dataset
 
@@ -470,13 +473,13 @@ def _ensure_translated_dataset(
                 seed=seed,
             )
     elif archetype == "xor":
-        raw_path = data_dir / f"xor_raw_seed{seed}.pt"
+        raw_path = data_dir / f"xor_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_xor_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
             )
     elif archetype == "pairwise":
-        raw_path = data_dir / f"pairwise_raw_seed{seed}.pt"
+        raw_path = data_dir / f"pairwise_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_pairwise_dir_dataset(
                 num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
@@ -527,6 +530,9 @@ def evaluate_pair(
     multi_threaded: bool = False,
 ) -> EvalResult:
     pl.seed_everything(seed, workers=True)
+
+    if multi_threaded:
+        config.data.num_workers = 0
 
     if (model_name, archetype) not in SUPPORTED_MODEL_ARCHETYPE:
         return EvalResult(
@@ -600,11 +606,18 @@ def evaluate_pair(
         version=f"s{seed}_{datetime.now().strftime('%H%M%S%f')}",
     )
 
+    trainer_devices = "auto"
+    if multi_threaded and accelerator in ("gpu", "cuda"):
+        trainer_devices = 1
+        warnings.warn(
+            "multi_threaded mode active with GPU: forcing devices=1 to prevent OOM."
+        )
+
     trainer = pl.Trainer(
         min_epochs=config.training.min_epochs,
         max_epochs=epochs,
         accelerator=accelerator,
-        devices="auto",
+        devices=trainer_devices,
         logger=logger,
         enable_checkpointing=True,
         enable_progress_bar=not multi_threaded,  # due to multi-threaded mode
@@ -625,11 +638,106 @@ def evaluate_pair(
     except (FileNotFoundError, pd.errors.EmptyDataError):
         metrics_df = None
 
-    from lightning.pytorch.utilities.model_summary import ModelSummary
-
     summary = ModelSummary(model)
-    inference_flops = summary.total_flops
     trainable_params = summary.trainable_parameters
+
+    dl_cls = PyGDataLoader if model_name == "gcn" else DataLoader
+    dl_single = dl_cls(datamodule.test_ds, batch_size=1, shuffle=False)
+    real_batch = next(iter(dl_single))
+
+    model.eval()
+    model.cpu()
+
+    def pyg_flops_counter_hook(module, input, output):
+        try:
+            args = (
+                input[0]
+                if (
+                    isinstance(input, tuple)
+                    and len(input) == 1
+                    and isinstance(input[0], tuple)
+                )
+                else input
+            )
+            x = args[0]
+            edge_index = args[1]
+
+            if isinstance(x, torch.Tensor) and isinstance(edge_index, torch.Tensor):
+                N = x.size(0)
+                E = edge_index.size(1)
+                in_c = getattr(module, "in_channels", x.size(-1))
+                out_c = getattr(module, "out_channels", output.size(-1))
+                # FPOs analytically counted: dense matrix mul + sparse message passing
+                module.__flops__ += int((N * in_c * out_c) + (E * out_c))
+        except Exception as e:
+            print(f"PyG Hook Error: {e}")
+
+    def transformer_attn_hook(module, input, output):
+        try:
+            args = (
+                input[0]
+                if (
+                    isinstance(input, tuple)
+                    and len(input) == 1
+                    and isinstance(input[0], tuple)
+                )
+                else input
+            )
+            src = args[0]
+
+            if isinstance(src, torch.Tensor):
+                N = src.size(1)
+                C = src.size(2)
+
+                # Q, K, V, and Output Projections (4 * N * C^2) + Attention Matrix (2 * N^2 * C)
+                macs = (4 * N * (C**2)) + (2 * (N**2) * C)
+                module.__flops__ += int(macs)
+        except Exception as e:
+            print(f"Transformer Hook Error: {e}")
+
+    import os
+    import sys
+    import warnings
+
+    if model_name == "gcn":
+
+        def input_constructor(_):
+            return {
+                "x": real_batch.x,
+                "edge_index": real_batch.edge_index,
+                "edge_weight": getattr(real_batch, "edge_weight", None),
+                "batch": getattr(real_batch, "batch", None),
+            }
+    else:
+
+        def input_constructor(_):
+            return {"x": real_batch[0]}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with open(os.devnull, "w") as devnull:
+            old_stdout = sys.stdout
+            sys.stdout = devnull
+            try:
+                macs, params = get_model_complexity_info(
+                    model,
+                    (1,),  # dummy tuple, bypassed by input_constructor
+                    as_strings=False,
+                    print_per_layer_stat=False,
+                    input_constructor=input_constructor,
+                    custom_modules_hooks={
+                        GCNConv: pyg_flops_counter_hook,
+                        GATConv: pyg_flops_counter_hook,
+                        SAGEConv: pyg_flops_counter_hook,
+                        GraphConv: pyg_flops_counter_hook,
+                        AttentionOnlyEncoderLayer: transformer_attn_hook,
+                    },
+                )
+            finally:
+                sys.stdout = old_stdout
+
+    # Roy Schwartz's Green AI methodology: 1 MAC = 2 FLOPs
+    inference_flops = macs * 2
 
     epochs_trained = max(1, trainer.current_epoch)
     num_train_samples = (
@@ -1014,6 +1122,17 @@ def main() -> None:
     target_params_list = (
         [args.target_params] if args.target_params else config.parameter_targets
     )
+
+    for model_name in models:
+        for archetype in archetypes:
+            for seed in range(args.seed, args.seed + args.num_seeds):
+                if (model_name, archetype) in SUPPORTED_MODEL_ARCHETYPE:
+                    _ensure_translated_dataset(
+                        model_name=model_name,
+                        archetype=archetype,
+                        force_regenerate=args.force_regenerate,
+                        seed=seed,
+                    )
 
     jobs = [
         delayed(_run_single)(model_name, archetype, target_params, seed, args)

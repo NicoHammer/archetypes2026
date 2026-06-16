@@ -34,6 +34,7 @@ def _():
     import json
     import math
     import os
+    import random
     import sys
     import warnings
     from enum import Enum
@@ -95,6 +96,7 @@ def _():
         pd,
         pl,
         plt,
+        random,
         sys,
         torch,
         translate_cnn_dataset,
@@ -2486,8 +2488,10 @@ def _(
     json,
     mo,
     nn,
+    np,
     os,
     pl,
+    random,
     torch,
     ui_force_retrain,
 ):
@@ -2597,8 +2601,6 @@ def _(
         max_epochs,
         min_epochs,
         patience,
-        random,
-        np,
         lr,
         wd,
         train_split=0.80,

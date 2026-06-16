@@ -3277,7 +3277,7 @@ def _(
                         model_type=_m_type,
                         alt_conv=ui_alt_conv.value,
                         d=ui_d.value,
-                        seed=42,
+                        seed=_curr_seed,
                         dropout=ui_dropout.value,
                         batch_size=ui_batch_size.value,
                     )
@@ -5480,7 +5480,7 @@ def _(
                     model_type=_m_type,
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
-                    seed=42,
+                    seed=_curr_seed,
                     dropout=ui_dropout.value,
                     batch_size=ui_batch_size.value,
                 )
@@ -5524,7 +5524,7 @@ def _(
                     model_type=_m_type,
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
-                    seed=42,
+                    seed=_curr_seed,
                     dropout=ui_dropout.value,
                     batch_size=ui_batch_size.value,
                 )
@@ -5568,7 +5568,7 @@ def _(
                     model_type=_m_type,
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
-                    seed=42,
+                    seed=_curr_seed,
                     dropout=ui_dropout.value,
                     batch_size=ui_batch_size.value,
                 )
@@ -5612,7 +5612,7 @@ def _(
                     model_type=_m_type,
                     alt_conv=ui_alt_conv.value,
                     d=ui_d.value,
-                    seed=42,
+                    seed=_curr_seed,
                     dropout=ui_dropout.value,
                     batch_size=ui_batch_size.value,
                 )

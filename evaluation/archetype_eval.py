@@ -4,6 +4,8 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import os
+import sys
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
@@ -152,7 +154,9 @@ class ArchetypeDataModule(pl.LightningDataModule):
         ):
             return
 
-        samples = torch.load(self.translated_dataset_path, weights_only=False)
+        samples = torch.load(
+            self.translated_dataset_path, weights_only=False, map_location="cpu"
+        )
         dataset_len = len(samples)
 
         total_expected = config.data.num_samples + config.data.test_size
@@ -202,12 +206,14 @@ class ArchetypeDataModule(pl.LightningDataModule):
         if self.model_name == "gcn":
             DataLoaderClass = PyGDataLoader
 
+        generator = torch.Generator().manual_seed(self.seed)
         return DataLoaderClass(
             self.train_ds,
             batch_size=self.batch_size,
             shuffle=True,
             num_workers=config.data.num_workers,
             persistent_workers=config.data.num_workers > 0,
+            generator=generator,
         )
 
     def val_dataloader(self) -> DataLoader:
@@ -437,13 +443,17 @@ def _ensure_translated_dataset(
         raw_path = data_dir / f"mlp_example_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_mlp_example_dataset(
-                save_path=raw_path, n=config.data.input_dim, seed=seed
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
             )
     elif archetype == "relational":
         raw_path = data_dir / f"relational_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_gcn_dataset(
                 save_path=raw_path,
+                num_samples=total_samples,
                 n=config.data.input_dim,
                 seed=seed,
                 noise_std=config.gcn.noise_std,
@@ -451,13 +461,18 @@ def _ensure_translated_dataset(
     elif archetype == "spatial":
         raw_path = data_dir / f"spatial_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
-            generate_cnn_dataset(save_path=raw_path, n=config.data.input_dim, seed=seed)
+            generate_cnn_dataset(
+                save_path=raw_path,
+                num_samples=total_samples,
+                n=config.data.input_dim,
+                seed=seed,
+            )
     elif archetype == "transformer":
         raw_path = data_dir / f"transformer_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_transformer_dataset(
                 save_path=raw_path,
-                num_samples=num_samples,
+                num_samples=total_samples,
                 n=config.data.input_dim,
                 seed=seed,
             )
@@ -467,7 +482,7 @@ def _ensure_translated_dataset(
             from data_generation.rnn_gen import generate_rnn_dataset
 
             generate_rnn_dataset(
-                num_samples=num_samples,
+                num_samples=total_samples,
                 save_path=raw_path,
                 n=config.data.input_dim,
                 seed=seed,
@@ -476,13 +491,19 @@ def _ensure_translated_dataset(
         raw_path = data_dir / f"xor_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_xor_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+                num_samples=total_samples,
+                save_path=raw_path,
+                n=config.data.input_dim,
+                seed=seed,
             )
     elif archetype == "pairwise":
         raw_path = data_dir / f"pairwise_raw_n{num_samples}_seed{seed}.pt"
         if force_regenerate or not raw_path.exists():
             generate_pairwise_dir_dataset(
-                num_samples=num_samples, save_path=raw_path, n=config.data.input_dim
+                num_samples=total_samples,
+                save_path=raw_path,
+                n=config.data.input_dim,
+                seed=seed,
             )
     else:
         raise NotImplementedError(
@@ -581,6 +602,9 @@ def evaluate_pair(
         "lr": config.training.learning_rate,
         "wd": config.training.weight_decay,
         "dropout": getattr(model_config, "dropout", 0.0),
+        "num_samples": config.data.num_samples,
+        "test_size": config.data.test_size,
+        "input_dim": config.data.input_dim,
     }
 
     cache_key = hashlib.sha256(
@@ -590,9 +614,11 @@ def evaluate_pair(
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"eval_{cache_key}.pt"
 
-    if not force_retrain and cache_path.exists():
+    if not (force_retrain or force_regenerate) and cache_path.exists():
         try:
-            cached_result = torch.load(cache_path, weights_only=False)
+            cached_result = torch.load(
+                cache_path, weights_only=False, map_location="cpu"
+            )
             return cached_result
         except Exception:
             pass
@@ -616,6 +642,7 @@ def evaluate_pair(
     trainer = pl.Trainer(
         min_epochs=config.training.min_epochs,
         max_epochs=epochs,
+        deterministic=True,
         accelerator=accelerator,
         devices=trainer_devices,
         logger=logger,
@@ -694,10 +721,6 @@ def evaluate_pair(
                 module.__flops__ += int(macs)
         except Exception as e:
             print(f"Transformer Hook Error: {e}")
-
-    import os
-    import sys
-    import warnings
 
     if model_name == "gcn":
 

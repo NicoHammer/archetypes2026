@@ -34,6 +34,7 @@ def _():
     import json
     import math
     import os
+    import sys
     import warnings
     from enum import Enum
 
@@ -43,6 +44,7 @@ def _():
     import numpy as np
     from lightning.pytorch.callbacks.early_stopping import EarlyStopping
     from ptflops import get_model_complexity_info
+    from torch_geometric.nn import GCNConv
 
     from config import config
     from data_generation.label import Label
@@ -51,7 +53,7 @@ def _():
     from models.gcn import GCN
     from models.mlp import MLP
     from models.rnn import RNN
-    from models.transformer import Transformer
+    from models.transformer import AttentionOnlyEncoderLayer, Transformer
     from translation.to_cnn import graph_grid_layout, translate_cnn_dataset
     from translation.to_gcn import translate_gcn_dataset
     from translation.to_mlp_example import translate_mlp_example_dataset
@@ -60,12 +62,14 @@ def _():
 
     return (
         ArchetypeModel,
+        AttentionOnlyEncoderLayer,
         CNN,
         EarlyStopping,
         Enum,
         F,
         GATConv,
         GCN,
+        GCNConv,
         GINConv,
         GraphConv,
         Label,
@@ -685,9 +689,13 @@ def _(Enum, Label, graph_grid_layout, mo, np, nx, torch, warnings):
                     ).item()
                 )
                 while True:
-                    G = nx.connected_watts_strogatz_graph(
-                        self.N, k=4, p=0.2, seed=nx_seed
-                    )
+                    try:
+                        G = nx.connected_watts_strogatz_graph(
+                            self.N, k=4, p=0.2, seed=nx_seed
+                        )
+                        break
+                    except nx.NetworkXError:
+                        nx_seed += 1
             elif self.rule == TopologyRule.V10_DYN_TREE_PATH_VS_SCATTERED:
                 nx_seed = int(
                     torch.randint(
@@ -1981,7 +1989,9 @@ def _(
         "data/_tmp_notebook_raw.pt", "data/_tmp_notebook_transformer.pt"
     )
 
-    _raw_data = torch.load("data/_tmp_notebook_raw.pt", weights_only=False)
+    _raw_data = torch.load(
+        "data/_tmp_notebook_raw.pt", weights_only=False, map_location="cpu"
+    )
     _spatial_labeled_raw = [(_item[0], _item[1], Label.SPATIAL) for _item in _raw_data]
     torch.save(_spatial_labeled_raw, "data/_tmp_notebook_raw_spatial_labeled.pt")
 
@@ -2587,6 +2597,8 @@ def _(
         max_epochs,
         min_epochs,
         patience,
+        random,
+        np,
         lr,
         wd,
         train_split=0.80,
@@ -2611,10 +2623,29 @@ def _(
         test_data = dataset[:test_size]
         train_val_data = dataset[test_size : test_size + num_samples]
 
-        if model_type in ["gcn", "alt"]:
-            data_checksum = float(test_data[0].x.sum() + test_data[0].edge_index.sum())
-        else:
-            data_checksum = float(test_data[0][0].sum())
+        dataset_config = {}
+        if hasattr(dataset, "rule"):
+            dataset_config["rule"] = str(dataset.rule)
+        if hasattr(dataset, "noise_std"):
+            dataset_config["noise_std"] = dataset.noise_std
+        if hasattr(dataset, "edge_dropout_prob"):
+            dataset_config["edge_dropout_prob"] = dataset.edge_dropout_prob
+        if hasattr(dataset, "edge_rewire_prob"):
+            dataset_config["edge_rewire_prob"] = dataset.edge_rewire_prob
+
+        def _hash_tensor(t):
+            import hashlib
+
+            return hashlib.md5(t.cpu().numpy().tobytes()).hexdigest()
+
+        deep_checksum = ""
+        for i in range(min(5, len(test_data))):
+            if model_type in ["gcn", "alt"]:
+                deep_checksum += _hash_tensor(test_data[i].x) + _hash_tensor(
+                    test_data[i].edge_index
+                )
+            else:
+                deep_checksum += _hash_tensor(test_data[i][0])
 
         cache_dict = {
             "model_type": model_type,
@@ -2633,7 +2664,8 @@ def _(
             "d": d,
             "dropout": dropout,
             "batch_size": batch_size,
-            "data_checksum": data_checksum,
+            "dataset_config": dataset_config,
+            "deep_checksum": deep_checksum,
         }
 
         cache_key = hashlib.sha256(
@@ -2644,7 +2676,7 @@ def _(
         cache_path = os.path.join(cache_dir, f"nb_{cache_key}.pt")
 
         if not ui_force_retrain.value and os.path.exists(cache_path):
-            return torch.load(cache_path, weights_only=False)
+            return torch.load(cache_path, weights_only=False, map_location="cpu")
 
         total_split = train_split + val_split
         train_ratio = train_split / total_split
@@ -2662,16 +2694,18 @@ def _(
         )
 
         torch.manual_seed(seed)
+        random.seed(seed)
+        np.random.seed(seed)
 
         if model_type in ["gcn", "alt"]:
             train_loader = PyGDataLoader(
-                train_data, batch_size=batch_size, shuffle=True
+                train_data, batch_size=batch_size, shuffle=True, generator=generator
             )
             val_loader = PyGDataLoader(val_data, batch_size=batch_size, shuffle=False)
             test_loader = PyGDataLoader(test_data, batch_size=batch_size, shuffle=False)
         else:
             train_loader = StdDataLoader(
-                train_data, batch_size=batch_size, shuffle=True
+                train_data, batch_size=batch_size, shuffle=True, generator=generator
             )
             val_loader = StdDataLoader(val_data, batch_size=batch_size, shuffle=False)
             test_loader = StdDataLoader(test_data, batch_size=batch_size, shuffle=False)
@@ -2821,7 +2855,7 @@ def _(
         torch.save(results, cache_path)
         return results
 
-    return AltGCN, train_and_evaluate
+    return (train_and_evaluate,)
 
 
 @app.cell(hide_code=True)
@@ -4137,7 +4171,9 @@ def _(
                     "data/_tmp_opt.pt", "data/_opt_cnn_kamada.pt", graphMode="kamada"
                 )
             elif _m_type == "cnn_no_translation":
-                _raw_data = torch.load("data/_tmp_opt.pt", weights_only=False)
+                _raw_data = torch.load(
+                    "data/_tmp_opt.pt", weights_only=False, map_location="cpu"
+                )
                 _spatial_raw = [
                     (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
                 ]
@@ -4662,7 +4698,9 @@ def _(
                             graphMode="kamada",
                         )
                     elif _m_type == "cnn_no_translation":
-                        _raw_data = torch.load("data/_tmp_d.pt", weights_only=False)
+                        _raw_data = torch.load(
+                            "data/_tmp_d.pt", weights_only=False, map_location="cpu"
+                        )
                         _spatial_raw = [
                             (_item[0], _item[1], Label.SPATIAL) for _item in _raw_data
                         ]
@@ -4901,7 +4939,7 @@ def _(mo):
 
 @app.cell
 def _(
-    AltGCN,
+    AttentionOnlyEncoderLayer,
     CNN,
     GATConv,
     GCN,
@@ -4933,52 +4971,6 @@ def _(
 ):
     flops_results = {}
 
-    def pyg_flops_counter_hook(module, input, output):
-        try:
-            args = (
-                input[0]
-                if (
-                    isinstance(input, tuple)
-                    and len(input) == 1
-                    and isinstance(input[0], tuple)
-                )
-                else input
-            )
-            x = args[0]
-            edge_index = args[1]
-            if isinstance(x, torch.Tensor) and isinstance(edge_index, torch.Tensor):
-                N = x.size(0)
-                E = edge_index.size(1)
-                in_c = getattr(module, "in_channels", x.size(-1))
-                out_c = getattr(module, "out_channels", output.size(-1))
-                # FPOs analytically counted: dense matrix mul + sparse message passing
-                module.__flops__ += int(N * in_c * out_c + E * out_c)
-        except Exception as e:
-            print(f"PyG Hook Error: {e}")
-
-    from models.transformer import AttentionOnlyEncoderLayer
-
-    def transformer_attn_hook(module, input, output):
-        try:
-            args = (
-                input[0]
-                if (
-                    isinstance(input, tuple)
-                    and len(input) == 1
-                    and isinstance(input[0], tuple)
-                )
-                else input
-            )
-            src = args[0]
-            if isinstance(src, torch.Tensor):
-                N = src.size(1)
-                C = src.size(2)
-                # Q, K, V, and Output Projections (4 * N * C^2) + Attention Matrix (2 * N^2 * C)
-                macs = (4 * N * (C**2)) + (2 * (N**2) * C)
-                module.__flops__ += int(macs)
-        except Exception as e:
-            print(f"Transformer Hook Error: {e}")
-
     pyg_batch = next(iter(PyGDataLoader([base_pyg_data[0]], batch_size=1)))
     mlp_batch = next(iter(StdDataLoader([base_mlp_data[0]], batch_size=1)))
     cnn_batch = next(iter(StdDataLoader([base_cnn_spectral_data[0]], batch_size=1)))
@@ -5008,17 +5000,20 @@ def _(
             tp = int(target_params)
             model = None
 
-            if _model_name in ["GCN", "AltGCN"]:
+            if _model_name == "GCN" or _model_name == "AltGCN":
                 if tp in config.gcn.sweep:
                     hyperparams = config.gcn.sweep[tp]
-
-                    ModelClass = GCN if _model_name == "GCN" else AltGCN
-
-                    model = ModelClass(
+                    model = GCN(
                         node_dim=1,
                         hidden_dims=hyperparams.hidden_dims,
                         learning_rate=config.training.learning_rate,
                         weight_decay=config.training.weight_decay,
+                    )
+                    model.example_input_array = (
+                        pyg_batch.x,
+                        pyg_batch.edge_index,
+                        getattr(pyg_batch, "edge_weight", None),
+                        pyg_batch.batch,
                     )
 
             elif _model_name == "MLP":
@@ -5030,6 +5025,7 @@ def _(
                         learning_rate=config.training.learning_rate,
                         weight_decay=config.training.weight_decay,
                     )
+                    model.example_input_array = mlp_batch[0]
 
             elif "CNN" in _model_name:
                 if tp in config.cnn.sweep:
@@ -5040,6 +5036,7 @@ def _(
                         learning_rate=config.training.learning_rate,
                         weight_decay=config.training.weight_decay,
                     )
+                    model.example_input_array = cnn_batch[0]
 
             elif _model_name == "RNN":
                 if tp in config.rnn.sweep:
@@ -5052,6 +5049,7 @@ def _(
                         learning_rate=config.training.learning_rate,
                         weight_decay=config.training.weight_decay,
                     )
+                    model.example_input_array = rnn_batch[0]
 
             elif _model_name == "Transformer":
                 if tp in config.transformer.sweep:
@@ -5066,36 +5064,69 @@ def _(
                         learning_rate=config.training.learning_rate,
                         weight_decay=config.training.weight_decay,
                     )
+                    model.example_input_array = tf_batch[0]
 
             if model is not None:
-                model.eval()
-                model.cpu()
+
+                def pyg_flops_counter_hook(module, input, output):
+                    try:
+                        args = (
+                            input[0]
+                            if (
+                                isinstance(input, tuple)
+                                and len(input) == 1
+                                and isinstance(input[0], tuple)
+                            )
+                            else input
+                        )
+                        x = args[0]
+                        edge_index = args[1]
+                        if isinstance(x, torch.Tensor) and isinstance(
+                            edge_index, torch.Tensor
+                        ):
+                            N = x.size(0)
+                            E = edge_index.size(1)
+                            in_c = getattr(module, "in_channels", x.size(-1))
+                            out_c = getattr(module, "out_channels", output.size(-1))
+                            module.__flops__ += int((N * in_c * out_c) + (E * out_c))
+                    except Exception:
+                        pass
+
+                def transformer_attn_hook(module, input, output):
+                    try:
+                        args = (
+                            input[0]
+                            if (
+                                isinstance(input, tuple)
+                                and len(input) == 1
+                                and isinstance(input[0], tuple)
+                            )
+                            else input
+                        )
+                        src = args[0]
+                        if isinstance(src, torch.Tensor):
+                            N = src.size(1)
+                            C = src.size(2)
+                            macs = (4 * N * (C**2)) + (2 * (N**2) * C)
+                            module.__flops__ += int(macs)
+                    except Exception:
+                        pass
+
+                real_batch = model.example_input_array
 
                 if _model_name in ["GCN", "AltGCN"]:
 
                     def input_constructor(_):
                         return {
-                            "x": pyg_batch.x,
-                            "edge_index": pyg_batch.edge_index,
-                            "edge_weight": getattr(pyg_batch, "edge_weight", None),
-                            "batch": getattr(pyg_batch, "batch", None),
+                            "x": real_batch[0],
+                            "edge_index": real_batch[1],
+                            "edge_weight": real_batch[2],
+                            "batch": real_batch[3],
                         }
-                elif _model_name == "MLP":
+                else:
 
                     def input_constructor(_):
-                        return {"x": mlp_batch[0]}
-                elif "CNN" in _model_name:
-
-                    def input_constructor(_):
-                        return {"x": cnn_batch[0]}
-                elif _model_name == "RNN":
-
-                    def input_constructor(_):
-                        return {"x": rnn_batch[0]}
-                elif _model_name == "Transformer":
-
-                    def input_constructor(_):
-                        return {"x": tf_batch[0]}
+                        return {"x": real_batch}
 
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -5103,9 +5134,9 @@ def _(
                         old_stdout = sys.stdout
                         sys.stdout = devnull
                         try:
-                            macs, params = get_model_complexity_info(
+                            macs, _ = get_model_complexity_info(
                                 model,
-                                (1,),  # dummy tuple, bypassed by input_constructor
+                                (1,),
                                 as_strings=False,
                                 print_per_layer_stat=False,
                                 input_constructor=input_constructor,
@@ -5120,8 +5151,8 @@ def _(
                         finally:
                             sys.stdout = old_stdout
 
-                # Green AI Standard: 1 MAC = 2 FLOPs
-                flops_results[_model_name]["_configs"].append(macs * 2)
+                inference_flops = macs * 2
+                flops_results[_model_name]["_configs"].append(inference_flops)
             else:
                 flops_results[_model_name]["_configs"].append(None)
     return (flops_results,)
@@ -5156,10 +5187,10 @@ def _(
             "axes.titlesize": 10,
             "axes.labelsize": 10,
             "font.size": 10,
-            "legend.fontsize": 4,
+            "legend.fontsize": 6,
             "xtick.labelsize": 8,
             "ytick.labelsize": 8,
-            "figure.figsize": (3.5, 2.5),
+            "figure.figsize": (4, 3),
             "lines.linewidth": 1.5,
             "lines.markersize": 4,
             "grid.alpha": 0.3,
@@ -5272,7 +5303,7 @@ def _(
         # 6. FLOPs Plot
         _fig6 = plot_ieee_pdf(
             flops_results,
-            "Inference FLOPs",
+            "Forward-Pass FPOs",
             "Test Accuracy",
             "computational_efficiency.pdf",
             is_expressivity=True,
@@ -5390,6 +5421,7 @@ def _(
     _target_params = 100
     _m_type = "gcn"
 
+    # Sweep settings
     _size_sweep_vals = [2**i for i in range(5, 13)]  # 32 to 4096
     _num_noise_steps = 5
     _noise_sweep_vals = [0.0] + np.geomspace(1.0, 100.0, _num_noise_steps).tolist()

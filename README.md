@@ -1,4 +1,4 @@
-# CSE3000 Research Project (2025/2026): Deep-Learning Archetypes
+# [CSE3000 Research Project (2025/2026)](https://github.com/TU-Delft-CSE/Research-Project): Deep-Learning Archetypes
 This project contains a collection of deep learning problem archetypes for RNNs, CNNs, GCNs, and Transformers.
 Models and archetypes (datasets) defined for each of the architectures. To allow for a fair evaluation of each model on each archetype, a translation module is included to convert each archetype into a format that can be used by each model. Finally, an evaluation module is included to evaluate the performance of each model on each archetype.
 

@@ -40,6 +40,7 @@ class MLPConfig:
             2_500: MLPHyperparams(hidden_dims=(32, 16)),  # 2721 params
             5_000: MLPHyperparams(hidden_dims=(64, 16)),  # 5377 params
             10_000: MLPHyperparams(hidden_dims=(64, 64)),  # 8641 params
+            20_000: MLPHyperparams(hidden_dims=(64, 64, 64)),  # ~12k params
         }
     )
 

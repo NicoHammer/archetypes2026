@@ -18,6 +18,10 @@ def _():
     # Improve resolution for Figma poster
     plt.rcParams["figure.dpi"] = 300
     plt.rcParams["savefig.dpi"] = 300
+    plt.rcParams["savefig.format"] = "pdf"
+    plt.rcParams["font.family"] = "serif"
+    plt.rcParams["pdf.fonttype"] = 42
+    plt.rcParams["font.serif"] = ["Liberation Serif", "Times New Roman", "DejaVu Serif"]
     import numpy as np
     import pandas as pd
     import torch
@@ -83,7 +87,30 @@ def _():
 
 
 @app.cell
-def _(config, generate_cnn_dataset, plt, ui_noise):
+def _(mo):
+    import io as _io
+
+    # Util to download matplotlib figures as pdf
+    def fig_with_download(fig, filename="figure.pdf"):
+        import matplotlib.figure as _mpl_fig
+    
+        if not isinstance(fig, _mpl_fig.Figure):
+            return fig
+        
+        buf = _io.BytesIO()
+        fig.savefig(buf, format="pdf", bbox_inches="tight")
+        buf.seek(0)
+    
+        return mo.vstack(
+            [fig, mo.download(buf.read(), filename=filename, mimetype="application/pdf")],
+            align="center",
+        )
+
+    return (fig_with_download,)
+
+
+@app.cell
+def _(config, fig_with_download, generate_cnn_dataset, plt, ui_noise):
     def visualize_pattern(name, pattern, distraction=False):
         samples = generate_cnn_dataset(
             num_samples=5,
@@ -110,7 +137,7 @@ def _(config, generate_cnn_dataset, plt, ui_noise):
             fontsize=8,
         )
         plt.tight_layout()
-        return fig
+        return fig_with_download(fig, filename=f"{name.replace(' ', '_')}.pdf")
 
     return (visualize_pattern,)
 
@@ -350,7 +377,7 @@ def _(mo):
 
 
 @app.cell
-def _(CNNPattern, generate_cnn_dataset, plt):
+def _(CNNPattern, fig_with_download, generate_cnn_dataset, plt):
     def visualize_all_patterns():
         patterns = [
             ("Horizontal & Vertical", CNNPattern.HV_LINES),
@@ -405,7 +432,7 @@ def _(CNNPattern, generate_cnn_dataset, plt):
         plt.tight_layout(pad=0.5)
         return fig
 
-    visualize_all_patterns()
+    fig_with_download(visualize_all_patterns(), filename="all_patterns.pdf")
     return
 
 
@@ -626,6 +653,7 @@ def _(MODEL_TYPES, np, pd):
         "Size",
         "LR",
         "Distraction",
+        "Noise",
         "Param Target",
     ]
 
@@ -638,9 +666,10 @@ def _(MODEL_TYPES, np, pd):
         keys = [k for k in _GROUP_KEYS if k in df.columns]
         results = []
         for key_tuple, grp in df.groupby(keys):
-            row = dict(
-                zip(keys, key_tuple if isinstance(key_tuple, tuple) else (key_tuple,))
-            )
+            if isinstance(key_tuple, tuple):
+                row = dict(zip(keys, key_tuple))
+            else:
+                row = {keys[0]: key_tuple}
 
             for model in MODEL_TYPES:
                 m_grp = grp[grp["Model"] == model]
@@ -690,7 +719,7 @@ def _(
         distraction_sweep: list[bool],
         runs_count: int,
         epochs: int,
-        noise: float,
+        noise_levels: list[float],
         n_jobs: int,
         param_sweep_per_model: dict[str, list[int]],
         model_types: list[str],
@@ -737,30 +766,33 @@ def _(
                         random_state=config_seed,
                     )
 
-                    for split_seed, split_name, pool in [
-                        (val_seed, f"val_r{run_idx}_{dist_tag}", val_pool),
-                        (test_seed, f"test_r{run_idx}_{dist_tag}", test_pool),
-                    ]:
-                        prepare_datasets(
-                            pattern,
-                            val_size,
-                            noise,
-                            seed=split_seed,
-                            tag=split_name,
-                            config_pool=pool,
-                            distraction=distraction,
-                        )
+                    for noise in noise_levels:
+                        noise_tag = f"noise{int(round(noise * 100))}"
+                    
+                        for split_seed, split_name, pool in [
+                            (val_seed, f"val_r{run_idx}_{dist_tag}_{noise_tag}", val_pool),
+                            (test_seed, f"test_r{run_idx}_{dist_tag}_{noise_tag}", test_pool),
+                        ]:
+                            prepare_datasets(
+                                pattern,
+                                val_size,
+                                noise,
+                                seed=split_seed,
+                                tag=split_name,
+                                config_pool=pool,
+                                distraction=distraction,
+                            )
 
-                    for size in sweep_sizes:
-                        prepare_datasets(
-                            pattern,
-                            size,
-                            noise,
-                            seed=train_seed,
-                            tag=f"train_r{run_idx}_{size}_{dist_tag}",
-                            config_pool=train_pool,
-                            distraction=distraction,
-                        )
+                        for size in sweep_sizes:
+                            prepare_datasets(
+                                pattern,
+                                size,
+                                noise,
+                                seed=train_seed,
+                                tag=f"train_r{run_idx}_{size}_{dist_tag}_{noise_tag}",
+                                config_pool=train_pool,
+                                distraction=distraction,
+                            )
 
         def _run_single(
             pattern_name,
@@ -770,18 +802,19 @@ def _(
             run_idx,
             distraction,
             param_target,
+            noise,
         ):
             dist_tag = "distraction" if distraction else "clean"
+            noise_tag = f"noise{int(round(noise * 100))}"
             base = f"data/cnn_{pattern_name.lower()}"
 
-            # Ugly but woorks for now
-            train_path = f"{base}_train_r{run_idx}_{size}_{dist_tag}_{model_type}.pt"
-            val_path = f"{base}_val_r{run_idx}_{dist_tag}_{model_type}.pt"
-            test_path = f"{base}_test_r{run_idx}_{dist_tag}_{model_type}.pt"
+            train_path = f"{base}_train_r{run_idx}_{size}_{dist_tag}_{noise_tag}_{model_type}.pt"
+            val_path = f"{base}_val_r{run_idx}_{dist_tag}_{noise_tag}_{model_type}.pt"
+            test_path = f"{base}_test_r{run_idx}_{dist_tag}_{noise_tag}_{model_type}.pt"
 
             run_name = (
                 f"{model_type}_{pattern_name}_s{size}_lr{lr}"
-                f"_d{distraction}_r{run_idx}_p{param_target}"
+                f"_d{distraction}_r{run_idx}_p{param_target}_n{int(round(noise * 100))}"
             )
 
             hist = train_and_evaluate(
@@ -802,6 +835,7 @@ def _(
                 "Model": model_type,
                 "Run": run_idx,
                 "Distraction": distraction,
+                "Noise": noise,
                 **hist,
             }
             if param_sweep_per_model is not None:
@@ -817,6 +851,7 @@ def _(
                 run_idx,
                 distraction,
                 param_target,
+                noise,
             )
             for pattern in patterns
             for size in sweep_sizes
@@ -825,6 +860,7 @@ def _(
             for param_target in param_sweep_per_model[model]
             for run_idx in range(runs_count)
             for distraction in distraction_sweep
+            for noise in noise_levels
         ]
 
         gen = Parallel(
@@ -848,7 +884,7 @@ def _(
             "distraction_sweep": distraction_sweep,
             "runs_count": runs_count,
             "epochs": epochs,
-            "noise": noise,
+            "noise_levels": noise_levels,
             "model_types": model_types,
             "param_sweep_per_model": param_sweep_per_model,
         }
@@ -888,6 +924,13 @@ def _(CNNPattern, PARAM_TARGETS, config, list_experiments, mo):
             "4096",
             "8192",
             "16384",
+            "32768",
+            "65536",
+            "1000",
+            "5000",
+            "10000",
+            "20000",
+            "30000",
         ],
         value=["512", "1024"],
         label="Dataset Sizes (Sweep)",
@@ -898,7 +941,12 @@ def _(CNNPattern, PARAM_TARGETS, config, list_experiments, mo):
         label="Distraction Variants",
     )
     ui_noise = mo.ui.slider(
-        start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std)"
+        start=0.0, stop=1.0, step=0.05, value=0.15, label="Feature Noise (Std, for pattern viz)"
+    )
+    ui_noise_levels = mo.ui.multiselect(
+        options=["0.0", "0.05", "0.1", "0.2", "0.4", "0.8"],
+        value=["0.0", "0.2", "0.4"],
+        label="Noise Levels to Sweep",
     )
     ui_epochs = mo.ui.slider(
         start=1, stop=300, step=5, value=200, label="Training Epochs"
@@ -961,6 +1009,7 @@ def _(CNNPattern, PARAM_TARGETS, config, list_experiments, mo):
             ui_samples,
             ui_distraction,
             ui_noise,
+            ui_noise_levels,
             ui_epochs,
             ui_lr_values,
             ui_runs,
@@ -991,6 +1040,7 @@ def _(CNNPattern, PARAM_TARGETS, config, list_experiments, mo):
         ui_lr_values,
         ui_n_jobs,
         ui_noise,
+        ui_noise_levels,
         ui_param_cnn,
         ui_param_gcn,
         ui_param_mlp,
@@ -1051,7 +1101,7 @@ def _(
     ui_exp_name,
     ui_lr_values,
     ui_n_jobs,
-    ui_noise,
+    ui_noise_levels,
     ui_param_cnn,
     ui_param_gcn,
     ui_param_mlp,
@@ -1070,6 +1120,7 @@ def _(
         not ui_distraction.value,
         mo.md("Please select at least one distraction variant."),
     )
+    mo.stop(not ui_noise_levels.value, mo.md("Please select at least one noise level."))
     mo.stop(not ui_exp_name.value.strip(), mo.md("Please provide an experiment name."))
 
     _param_sweep = {
@@ -1094,7 +1145,7 @@ def _(
         distraction_sweep=[v == "True" for v in ui_distraction.value],
         runs_count=ui_runs.value,
         epochs=ui_epochs.value,
-        noise=ui_noise.value,
+        noise_levels=[float(n) for n in ui_noise_levels.value],
         n_jobs=ui_n_jobs.value,
         save_name=ui_exp_name.value,
         model_types=list(_param_sweep.keys()),
@@ -1141,9 +1192,6 @@ def _(
         dist = "dist" if row["Distraction"] else "clean"
         return f"{row['Pattern']} – {row['Size']} – {dist}"
 
-    def _filter_runs(histories, **kwargs):
-        return [h for h in histories if all(h.get(k) == v for k, v in kwargs.items())]
-
     def plot_history(histories, selection):
         """Training loss & validation accuracy curves for run 0 of a single config."""
         if not histories or not selection:
@@ -1161,7 +1209,11 @@ def _(
         if "param" in parts and parts["param"] != "default":
             filt["Param Target"] = int(parts["param"])
 
-        runs = {h["Model"]: h for h in _filter_runs(histories, **filt)}
+        runs = {
+            h["Model"]: h
+            for h in histories
+            if all(h.get(k) == v for k, v in filt.items())
+        }
         if not runs:
             return None
 
@@ -1179,33 +1231,43 @@ def _(
                 linestyle="--",
             )
 
-        axs[0].set_title(f"Train Loss — {title}")
-        axs[0].set_xlabel("Epoch")
-        axs[0].set_ylabel("Training Loss")
-        axs[0].legend()
+        axs[0].set_title(f"Train Loss — {title}", fontsize=8)
+        axs[0].set_xlabel("Epoch", fontsize=8)
+        axs[0].set_ylabel("Training Loss", fontsize=8)
+        axs[0].tick_params(labelsize=7)
+        axs[0].legend(fontsize=7)
 
-        axs[1].set_title(f"Val Accuracy — {title}")
-        axs[1].set_xlabel("Epoch")
-        axs[1].set_ylabel("Validation Accuracy")
+        axs[1].set_title(f"Val Accuracy — {title}", fontsize=8)
+        axs[1].set_xlabel("Epoch", fontsize=8)
+        axs[1].set_ylabel("Validation Accuracy", fontsize=8)
         axs[1].set_ylim(0, 1.05)
-        axs[1].legend()
+        axs[1].tick_params(labelsize=7)
+        axs[1].legend(fontsize=7)
 
         plt.tight_layout()
         return fig
 
     def _best_per_variant(df):
-        """Yield (label, variant_row, subset_df) for each unique variant."""
         cols = _variant_cols(df)
+        result = []
         for _, v in df[cols].drop_duplicates().iterrows():
             subset = df
             for c in cols:
                 subset = subset[subset[c] == v[c]]
-            yield variant_label(v), v, subset
+            result.append((variant_label(v), v, subset))
+        return result
 
-    def plot_bars(results, selected_variants=None):
+    def _pat_display(name):
+        return CNNPattern[name].type if name in CNNPattern.__members__ else name
+
+    def plot_bars(results, selected_variants=None, selected_noise=None, selected_models=None, show_size=True, show_name=True, show_baseline=True, show_labels=False):
         if not results:
             return None
         df = pd.DataFrame(results)
+        if selected_noise is not None and "Noise" in df.columns:
+            df = df[df["Noise"] == selected_noise]
+        if df.empty:
+            return None
         rows = []
 
         for label, variant_row, subset in _best_per_variant(df):
@@ -1231,19 +1293,43 @@ def _(
         if not rows:
             return None
 
-        labels = [
-            f"{r['pattern']}\nSize: {r['size']}{' (with distraction)' if r['distraction'] else ''}"
-            for r in rows
-        ]
+        # Order groups: HV variants first, then Diagonal, then Parallel Diagonal
+        def _pattern_sort_key(row):
+            name = row["pattern"]
+            if "PARALLEL" in name:
+                return 2
+            if "DIAGONAL" in name:
+                return 1
+            return 0
 
+        rows.sort(key=_pattern_sort_key)
+
+        size_only = show_size and not show_name
+
+        def _make_label(r):
+            parts = []
+            if show_name:
+                parts.append(_pat_display(r["pattern"]))
+            if show_size and not size_only:
+                parts.append(f"Size: {r['size']}")
+            elif size_only:
+                parts.append(str(r["size"]))
+            if r["distraction"]:
+                parts.append("(distraction)")
+            return "\n".join(parts) if parts else str(r["size"])
+
+        labels = [_make_label(r) for r in rows]
+
+        _models = [m for m in MODEL_TYPES if selected_models is None or m in selected_models]
         x = np.arange(len(labels))
-        width = 0.8 / len(MODEL_TYPES)
+        width = 0.8 / max(len(_models), 1)
         fig, ax = plt.subplots(figsize=(max(6, len(labels) * 1.8), 5))
+        base_font_size = 14
 
-        for i, m in enumerate(MODEL_TYPES):
-            offset = (i - len(MODEL_TYPES) / 2 + 0.5) * width
-            means = [r[m][0] for r in rows]
-            stds = [r[m][1] for r in rows]
+        for i, m in enumerate(_models):
+            offset = (i - len(_models) / 2 + 0.5) * width
+            means = [r[m][0] * 100 for r in rows]
+            stds = [r[m][1] * 100 for r in rows]
 
             bars = ax.bar(
                 x + offset,
@@ -1255,95 +1341,107 @@ def _(
                 color=MODEL_COLORS[m],
                 edgecolor="white",
                 linewidth=0.5,
+                zorder=2,
             )
 
-            for rect, acc in zip(bars, means):
-                ax.text(
-                    rect.get_x() + rect.get_width() / 2,
-                    rect.get_height() + 0.02,
-                    f"{acc:.0%}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                    color="#333",
-                )
+            if show_labels:
+                for rect, acc, std in zip(bars, means, stds):
+                    ax.text(
+                        rect.get_x() + rect.get_width() / 2,
+                        rect.get_height() + std + 1.0,
+                        f"{acc:.0f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=12,
+                        color="#333",
+                    )
 
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, fontsize=10)
-        ax.set_ylabel("Test Accuracy", fontsize=11, labelpad=8)
+        ax.set_xticklabels(labels, fontsize=base_font_size)
+        ax.set_ylabel("Test Accuracy (%)", fontsize=base_font_size, labelpad=8)
 
-        ax.set_ylim(0, 1.05)
-        ax.legend(title="Model", frameon=True)
-        ax.grid(axis="y", color="lightgray", linewidth=0.5)
+        if size_only:
+            ax.set_xlabel("Training set size", fontsize=base_font_size)
+
+        ax.tick_params(axis="y", labelsize=base_font_size)
+
+        if show_baseline:
+            ax.axhline(
+                50,
+                color="gray",
+                linestyle="--",
+                linewidth=0.8,
+                zorder=0,
+            )
+
+        yticks = list(range(0, 101, 10))
+        ax.set_yticks(yticks)
+        ax.set_ylim(0, 108 if show_labels else 100)
+        legend = ax.legend(title="Model", frameon=True, loc="lower right", fontsize=base_font_size)
+        legend.get_title().set_fontsize(base_font_size)
+        ax.grid(axis="y", color="lightgray", linewidth=0.5, zorder=0)
         ax.spines[["top", "right"]].set_visible(False)
 
         plt.tight_layout()
         return fig
 
-    def plot_gap(results, top_n=5):
+    def plot_size_curves(results, model="rnn", selected_patterns=None):
+        """Accuracy vs dataset size for a single model, one line per pattern."""
         if not results:
             return None
         df = pd.DataFrame(results)
-        plot_data = []
-        for _, _, subset in _best_per_variant(df):
-            if subset.empty:
-                continue
-            cnn_mean = subset["cnn_test_mean"].max()
-            best_alt_mean, best_alt_name = -1.0, ""
-            for m in MODEL_TYPES:
-                if m == "cnn":
-                    continue
-                col = f"{m}_test_mean"
-                if col not in subset:
-                    continue
-                m_mean = subset[col].max()
-                if m_mean > best_alt_mean:
-                    best_alt_mean, best_alt_name = m_mean, m
-            row = subset.iloc[0]
-            label = variant_label(row).replace(" – ", "\n")
-            plot_data.append(
-                {
-                    "label": label,
-                    "gap": cnn_mean - best_alt_mean,
-                    "alt": best_alt_name.upper(),
-                }
-            )
-
-        plot_data = sorted(plot_data, key=lambda d: d["gap"], reverse=True)[:top_n]
-        if not plot_data:
+        if f"{model}_test_mean" not in df.columns:
             return None
 
-        labels = [d["label"] for d in plot_data]
-        gaps = [d["gap"] for d in plot_data]
-        fig, ax = plt.subplots(figsize=(max(8, len(labels) * 1.5), 5))
-        bars = ax.bar(
-            np.arange(len(labels)),
-            gaps,
-            color=MODEL_COLORS["cnn"],
-            edgecolor="white",
-            linewidth=0.7,
-            alpha=0.85,
-        )
-        for rect, data in zip(bars, plot_data):
-            h = rect.get_height()
-            ax.text(
-                rect.get_x() + rect.get_width() / 2,
-                h + (0.02 if h >= 0 else -0.02),
-                f"+{h:.0%}\nvs {data['alt']}",
-                ha="center",
-                va="bottom" if h >= 0 else "top",
-                fontsize=7.5,
-                color="#333",
-                weight="bold" if h > 0.1 else "normal",
-            )
+        patterns = df["Pattern"].unique()
+        if selected_patterns:
+            patterns = [p for p in patterns if p in selected_patterns]
+        if not patterns:
+            return None
 
-        ax.set_xticks(np.arange(len(labels)))
-        ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8.5)
-        ax.set_ylabel("Accuracy gap (CNN − best alternative)")
-        ax.set_title("CNN vs best alternative — accuracy gap", fontsize=11, pad=15)
-        ax.axhline(0, color="gray", linewidth=0.8, linestyle="--")
-        ax.set_ylim(min(0, min(gaps)) - 0.1, max(gaps) + 0.12)
-        ax.grid(axis="y", color="lightgray", linewidth=0.5, linestyle=":")
+        sizes = sorted(df["Size"].unique())
+        colors = plt.colormaps["tab10"]
+
+        fig, ax = plt.subplots(figsize=(7, 4))
+
+        for i, pattern in enumerate(patterns):
+            subset = df[df["Pattern"] == pattern]
+            ys, stds = [], []
+            for size in sizes:
+                size_sub = subset[subset["Size"] == size]
+                if size_sub.empty or size_sub[f"{model}_test_mean"].isna().all():
+                    ys.append(np.nan)
+                    stds.append(np.nan)
+                else:
+                    best_idx = size_sub[f"{model}_test_mean"].idxmax()
+                    ys.append(size_sub.loc[best_idx, f"{model}_test_mean"])
+                    stds.append(size_sub.loc[best_idx, f"{model}_test_std"])
+
+            ys = np.array(ys)
+            stds = np.array(stds)
+            color = colors(i % 10)
+
+            pat_display = (
+                CNNPattern[pattern].type
+                if pattern in CNNPattern.__members__
+                else pattern
+            )
+            ax.plot(sizes, ys, marker="o", color=color, label=pat_display)
+            ax.fill_between(sizes, ys - stds, ys + stds, alpha=0.15, color=color)
+
+        ax.axhline(
+            0.5, color="gray", linewidth=0.8, linestyle="--", label="Random baseline"
+        )
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(sizes)
+        ax.set_xticklabels(sizes, fontsize=7)
+        ax.set_xlabel("Dataset Size", fontsize=8)
+        ax.set_ylabel("Test Accuracy", fontsize=8)
+        ax.set_title(f"{model.upper()} — accuracy vs dataset size", fontsize=8)
+        ax.set_ylim(0, 1.05)
+        ax.tick_params(axis="y", labelsize=7)
+        ax.legend(title="Pattern", fontsize=7)
+        ax.grid(axis="y", color="lightgray", linewidth=0.5)
         ax.spines[["top", "right"]].set_visible(False)
         plt.tight_layout()
         return fig
@@ -1452,24 +1550,41 @@ def _(
 
         ax.set_xticks(x_pos)
         ax.set_xticklabels(tick_labels, fontsize=7, linespacing=1.5)
-        ax.set_xlabel("Architecture")
-        ax.set_ylabel("Test Accuracy")
-        ax.set_title(f"{model.upper()} — param sweep", fontsize=11)
+        ax.set_xlabel("Architecture", fontsize=8)
+        ax.set_ylabel("Test Accuracy", fontsize=8)
+        ax.set_title(f"{model.upper()} — param sweep", fontsize=8)
         ax.set_ylim(0, 1.05)
-        ax.legend(title="Dataset", fontsize=8, loc="lower right")
+        ax.tick_params(axis="y", labelsize=7)
+        ax.legend(title="Dataset", fontsize=7, loc="lower right")
         ax.grid(axis="y", color="lightgray", linewidth=0.5)
         ax.spines[["top", "right"]].set_visible(False)
         plt.tight_layout()
 
         return fig
 
-    return plot_bars, plot_gap, plot_history, plot_hp_curves, variant_label
+    return (
+        plot_bars,
+        plot_history,
+        plot_hp_curves,
+        plot_size_curves,
+        variant_label,
+    )
 
 
 @app.cell
-def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
+def _(
+    MODEL_TYPES,
+    fig_with_download,
+    mo,
+    pd,
+    plot_bars,
+    plot_hp_curves,
+    plot_size_curves,
+    ui_size_curve_model,
+    variant_label,
+):
     def display_experiment(
-        histories, results, run_config, name=None, selected_variants=None
+        histories, results, run_config, name=None, selected_variants=None, selected_noise=None, selected_models=None, show_size=True, show_name=True, show_baseline=True, show_labels=False
     ):
         """Build a standard results display block (bars, gap, table, config)."""
         if not histories:
@@ -1484,8 +1599,13 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
         fig_bars = plot_bars(
             results,
             selected_variants if selected_variants is not None else variant_labels,
+            selected_noise=selected_noise,
+            selected_models=selected_models,
+            show_size=show_size,
+            show_name=show_name,
+            show_baseline=show_baseline,
+            show_labels=show_labels,
         )
-        fig_gap = plot_gap(results)
 
         display_rows = [
             {
@@ -1525,14 +1645,14 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
             for m in swept_models:
                 fig_hp = plot_hp_curves(results, m, selected_variants=selected_variants)
                 if fig_hp is not None:
-                    hp_blocks.append(fig_hp)
+                    hp_blocks.append(fig_with_download(fig_hp, filename=f"hp_sweep_{m}.pdf"))
+
+        _fig_size = plot_size_curves(results, model=ui_size_curve_model.value)
 
         return mo.vstack(
             [
                 header,
-                fig_bars or mo.md("_No bar plot._"),
-                mo.md("#### Gap between CNN and best performing alternative"),
-                fig_gap or mo.md("_No gap plot._"),
+                fig_with_download(fig_bars, filename="bar_chart.pdf") if fig_bars else mo.md("_No bar plot._"),
                 *hp_blocks,
                 mo.md("#### Detailed results"),
                 mo.ui.table(display_rows, selection=None),
@@ -1540,6 +1660,7 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
                 mo.ui.table(best_rows, selection=None),
                 mo.md("#### Run configuration"),
                 mo.ui.table([run_config] if run_config else [], selection=None),
+                fig_with_download(_fig_size, filename="size_curve.pdf") if _fig_size else mo.md("_No data._"),
             ]
         )
 
@@ -1547,7 +1668,7 @@ def _(MODEL_TYPES, mo, pd, plot_bars, plot_gap, plot_hp_curves, variant_label):
 
 
 @app.cell
-def _(mo, pd, results, variant_label):
+def _(MODEL_TYPES, mo, pd, results, variant_label):
     _df = pd.DataFrame(results) if results else pd.DataFrame()
     _cols = [
         c for c in ["Pattern", "Size", "Distraction", "Line Length"] if c in _df.columns
@@ -1557,11 +1678,44 @@ def _(mo, pd, results, variant_label):
         if not _df.empty
         else []
     )
+    _noise_opts = (
+        sorted(_df["Noise"].unique().tolist()) if "Noise" in _df.columns else []
+    )
     ui_bar_filter = mo.ui.multiselect(
         options=_labels, value=_labels, label="Bar chart variants"
     )
-    ui_bar_filter
-    return (ui_bar_filter,)
+    ui_noise_filter = mo.ui.dropdown(
+        options=["(all)"] + [str(n) for n in _noise_opts],
+        value="(all)",
+        label="Noise level",
+    )
+    ui_model_filter = mo.ui.multiselect(
+        options=MODEL_TYPES,
+        value=MODEL_TYPES,
+        label="Models to show",
+    )
+    ui_size_curve_model = mo.ui.dropdown(
+        options=MODEL_TYPES,
+        value="rnn",
+        label="Model to inspect",
+    )
+    ui_bars_show_size = mo.ui.checkbox(value=True, label="Show size in x-labels")
+    ui_bars_show_name = mo.ui.checkbox(value=True, label="Show dataset name in x-labels")
+    ui_bars_show_baseline = mo.ui.checkbox(value=True, label="Show random baseline (50%)")
+    ui_bars_show_labels = mo.ui.checkbox(value=False, label="Show % above bars")
+
+    mo.vstack([ui_bar_filter, ui_noise_filter, ui_model_filter, ui_size_curve_model,
+               mo.hstack([ui_bars_show_size, ui_bars_show_name, ui_bars_show_baseline, ui_bars_show_labels])])
+    return (
+        ui_bar_filter,
+        ui_bars_show_baseline,
+        ui_bars_show_labels,
+        ui_bars_show_name,
+        ui_bars_show_size,
+        ui_model_filter,
+        ui_noise_filter,
+        ui_size_curve_model,
+    )
 
 
 @app.cell
@@ -1572,13 +1726,30 @@ def _(
     results,
     run_config,
     ui_bar_filter,
+    ui_bars_show_baseline,
+    ui_bars_show_labels,
+    ui_bars_show_name,
+    ui_bars_show_size,
+    ui_model_filter,
+    ui_noise_filter,
 ):
+    _noise = (
+        float(ui_noise_filter.value)
+        if ui_noise_filter.value != "(all)"
+        else None
+    )
     display_experiment(
         histories,
         results,
         run_config,
         name=active_name,
         selected_variants=ui_bar_filter.value,
+        selected_noise=_noise,
+        selected_models=ui_model_filter.value,
+        show_size=ui_bars_show_size.value,
+        show_name=ui_bars_show_name.value,
+        show_baseline=ui_bars_show_baseline.value,
+        show_labels=ui_bars_show_labels.value,
     )
     return
 
@@ -1608,12 +1779,12 @@ def _(histories, mo):
 
 
 @app.cell
-def _(histories, mo, plot_history, ui_history_select):
+def _(fig_with_download, histories, mo, plot_history, ui_history_select):
     if ui_history_select is None:
         _block = mo.md("")
     else:
         _fig = plot_history(histories, ui_history_select.value)
-        _block = _fig if _fig else mo.md("_No matching runs._")
+        _block = fig_with_download(_fig, filename="training_curves.pdf") if _fig else mo.md("_No matching runs._")
     _block
     return
 
@@ -1632,7 +1803,7 @@ def _(mo):
 
 
 @app.cell
-def _(generate_gcn_dataset, mo, plt, torch):
+def _(fig_with_download, generate_gcn_dataset, mo, plt, torch):
     import networkx as _nx
 
     from translation.to_cnn import graph_grid_layout
@@ -1651,8 +1822,12 @@ def _(generate_gcn_dataset, mo, plt, torch):
         return adj, feats
 
     def _pick_one_per_class(samples):
-        c0 = next(s for s in samples if s[1] == 0)
-        c1 = next(s for s in samples if s[1] == 1)
+        c0, c1 = None, None
+        for s in samples:
+            if s[1] == 0 and c0 is None:
+                c0 = s
+            if s[1] == 1 and c1 is None:
+                c1 = s
         return c0, c1
 
     def gpglDebug():
@@ -1743,7 +1918,7 @@ def _(generate_gcn_dataset, mo, plt, torch):
         plt.tight_layout()
         return fig
 
-    mo.center(gpglDebug())
+    mo.center(fig_with_download(gpglDebug(), filename="gpgl_debug.pdf"))
     return graph_grid_layout, unpack_graph
 
 
@@ -1911,6 +2086,7 @@ def _(
 @app.cell
 def _(
     MODEL_COLORS,
+    fig_with_download,
     graph_cfg,
     graph_exp_name,
     graph_histories,
@@ -1970,7 +2146,7 @@ def _(
         [
             mo.md(f"### Results — `{graph_exp_name}`") if graph_cfg else mo.md(""),
             ui_graph_run,
-            _plot_graph_results(graph_histories),
+            fig_with_download(_plot_graph_results(graph_histories), filename="graph_results.pdf"),
         ]
     )
     return
@@ -1983,6 +2159,292 @@ def _(mo):
 
     Tests available parameter sizes
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Plots for paper
+    """)
+    return
+
+
+@app.cell
+def _(MODEL_TYPES, mo, pd, results):
+    _df = pd.DataFrame(results) if results else pd.DataFrame()
+    _sizes = sorted(_df["Size"].unique().tolist()) if "Size" in _df.columns else []
+    _large_default = [str(s) for s in _sizes if s >= 16384] or ([str(_sizes[-1])] if _sizes else [])
+
+    ui_noise_plot_size = mo.ui.multiselect(
+        options=[str(s) for s in _sizes],
+        value=_large_default,
+        label="Dataset sizes to compare",
+    )
+    ui_noise_plot_models = mo.ui.multiselect(
+        options=MODEL_TYPES,
+        value=MODEL_TYPES,
+        label="Models to show",
+    )
+
+    mo.vstack([
+        mo.md("### Noise Robustness"),
+        ui_noise_plot_size,
+        ui_noise_plot_models,
+    ])
+    return ui_noise_plot_models, ui_noise_plot_size
+
+
+@app.cell
+def _(
+    MODEL_COLORS,
+    fig_with_download,
+    mo,
+    np,
+    pd,
+    plt,
+    results,
+    ui_noise_plot_models,
+    ui_noise_plot_size,
+):
+    def _plot_noise_robustness():
+        if not results:
+            return mo.md("_No experiment data loaded._")
+        df = pd.DataFrame(results)
+        noise_levels_sorted = sorted(df["Noise"].unique())
+
+        selected_sizes = [int(s) for s in ui_noise_plot_size.value]
+        selected_models = ui_noise_plot_models.value
+
+        linestyles = ["-", "--", "-.", ":"]
+        markers = {"mlp": "o", "cnn": "s", "rnn": "^", "gcn": "D", "transformer": "v"}
+    
+        fig, ax = plt.subplots(figsize=(9, 5))
+    
+        for model_type in selected_models:
+            col_mean = f"{model_type}_test_mean"
+            col_min = f"{model_type}_test_min"
+            col_max = f"{model_type}_test_max"
+            if col_mean not in df.columns:
+                continue
+            
+            color = MODEL_COLORS[model_type]
+            for size_idx, size in enumerate(selected_sizes):
+                size_df = df[df["Size"] == size] if "Size" in df.columns else df
+                ys, ymins, ymaxs = [], [], []
+                for noise in noise_levels_sorted:
+                    noise_df = size_df[size_df["Noise"] == noise]
+                    valid = noise_df[noise_df[col_mean] > 0]
+                    if valid.empty:
+                        ys.append(np.nan)
+                        ymins.append(np.nan)
+                        ymaxs.append(np.nan)
+                    else:
+                        best_row = valid.loc[valid[col_mean].idxmax()]
+                        ys.append(best_row[col_mean] * 100)
+                        ymins.append(best_row[col_min] * 100)
+                        ymaxs.append(best_row[col_max] * 100)
+                    
+                ys = np.array(ys)
+                ymins = np.array(ymins)
+                ymaxs = np.array(ymaxs)
+                ls = linestyles[size_idx % len(linestyles)]
+                lbl = (
+                    f"{model_type.upper()} (n={size})"
+                    if len(selected_sizes) > 1
+                    else model_type.upper()
+                )
+                ax.plot(noise_levels_sorted, ys, marker=markers[model_type], color=color, linestyle=ls, label=lbl)
+                ax.fill_between(noise_levels_sorted, ymins, ymaxs, alpha=0.1, color=color)
+
+        font_base = 16
+
+        ax.set_xlabel("Noise Level", fontsize=font_base)
+        ax.set_ylabel("Test Accuracy (%)", fontsize=font_base)
+        ax.set_ylim(45, 105)
+        ax.set_xticks(noise_levels_sorted)
+        ax.tick_params(labelsize=font_base)
+        ax.legend(fontsize=font_base, loc="lower left")
+        ax.grid(axis="y", color="lightgray", linewidth=0.5)
+        ax.spines[["top", "right"]].set_visible(False)
+        plt.tight_layout()
+        return fig
+
+    fig_with_download(_plot_noise_robustness(), filename="exp4_noise_robustness.pdf")
+    return
+
+
+@app.cell
+def _(CNNPattern, enumerate_configs, fig_with_download, np, plt):
+    def plot_frequency_maps_paper():
+        patterns = [
+            (CNNPattern.HV_LINES, "Horizontal & Vertical"),
+            (CNNPattern.DIAGONAL, "Diagonal"),
+            (CNNPattern.PARALLEL_DIAGONAL, "Parallel Diagonal"),
+        ]
+
+        fig, axs = plt.subplots(3, 2, figsize=(3, 4.5), gridspec_kw={"wspace": 0.2})
+
+        for ax, label in zip(axs[0], ["Class 0", "Class 1"]):
+            ax.set_title(label, fontsize=8, pad=4)
+
+        for row_idx, (pattern, row_label) in enumerate(patterns):
+            configs = enumerate_configs(pattern)
+            acc = {0: np.zeros((8, 8)), 1: np.zeros((8, 8))}
+            cnt = {0: 0, 1: 0}
+            for cfg in configs:
+                grid = np.zeros((8, 8))
+                for r, c in cfg.primary:
+                    grid[r, c] = 1.0
+                for r, c in cfg.secondary:
+                    grid[r, c] = 1.0
+                acc[cfg.y] += grid
+                cnt[cfg.y] += 1
+            avg = {cls: acc[cls] / cnt[cls] for cls in (0, 1)}
+
+            for col_idx, (cls_id, cmap) in enumerate([(0, "Blues"), (1, "Oranges")]):
+                ax = axs[row_idx, col_idx]
+                ax.imshow(avg[cls_id], cmap=cmap, interpolation="nearest", vmin=0)
+                ax.axis("off")
+
+            axs[row_idx, 0].text(
+                -0.15, 0.5,
+                row_label,
+                transform=axs[row_idx, 0].transAxes,
+                fontsize=7,
+                rotation=90,
+                va="center",
+                ha="right",
+            )
+
+        plt.tight_layout(pad=0.5)
+        return fig
+
+    fig_with_download(plot_frequency_maps_paper(), filename="frequency_maps.pdf")
+    return
+
+
+@app.cell
+def _(CNNPattern, enumerate_configs, fig_with_download, mo, np, plt):
+    from matplotlib.colors import LinearSegmentedColormap
+
+    _class_cmap = LinearSegmentedColormap.from_list(
+        "class_cmap", ["darkorange", "white", "steelblue"]
+    )
+
+    def _build_coactivation_data():
+        pattern = CNNPattern.PARALLEL_DIAGONAL
+        configs = enumerate_configs(pattern)
+        cov = {0: np.zeros((64, 64)), 1: np.zeros((64, 64))}
+        cnt = {0: 0, 1: 0}
+    
+        for cfg in configs:
+            grid = np.zeros(64)
+        
+            for r, c in cfg.primary:
+                grid[r * 8 + c] = 1.0
+            
+            for r, c in cfg.secondary:
+                grid[r * 8 + c] = 1.0
+            
+            cov[cfg.y] += np.outer(grid, grid)
+            cnt[cfg.y] += 1
+        
+        avg_cov = {cls: cov[cls] / cnt[cls] for cls in (0, 1)}
+        return avg_cov, cnt
+
+    _tick_pos = list(range(0, 64, 8)) + [63]
+    _tick_lbl = [str(t) for t in _tick_pos]
+
+    def _style_coact_ax(ax, fig, data, cmap, vmin=None, vmax=None):
+        kwargs = dict(interpolation="nearest", cmap=cmap)
+        if vmin is not None:
+            kwargs.update(vmin=vmin, vmax=vmax)
+        im = ax.imshow(data, **kwargs)
+        fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02)
+        ax.set_xticks(_tick_pos)
+        ax.set_xticklabels(_tick_lbl, fontsize=12)
+        ax.set_yticks(_tick_pos)
+        ax.set_yticklabels(_tick_lbl, fontsize=12)
+
+    def plot_coact_per_class():
+        """Class 0 and Class 1 co-activation maps side by side."""
+        avg_cov, cnt = _build_coactivation_data()
+        fig, axs = plt.subplots(1, 2, figsize=(8, 3.8))
+        _style_coact_ax(axs[0], fig, avg_cov[0], "Blues")
+        _style_coact_ax(axs[1], fig, avg_cov[1], "Oranges")
+        plt.suptitle(
+            "Parallel Diagonal — pairwise pixel co-activation per class (64×64)",
+            fontsize=8, y=1.02,
+        )
+    
+    
+        plt.tight_layout()
+        return fig
+
+    def plot_coact_combined():
+        """Difference map: blue = class 0 dominant, orange = class 1 dominant, white = neutral."""
+        avg_cov, cnt = _build_coactivation_data()
+        diff = avg_cov[0] - avg_cov[1]
+        vmax = np.abs(diff).max() or 1.0
+        fig, ax = plt.subplots(figsize=(5.5, 5))
+        _style_coact_ax(ax, fig, diff, _class_cmap, vmin=-vmax, vmax=vmax)
+        plt.tight_layout()
+    
+        ax.set_ylabel("Feature Index", fontsize=12)
+        ax.set_xlabel("Feature Index", fontsize=12)
+        return fig
+
+    mo.vstack([
+        fig_with_download(plot_coact_per_class(), filename="coact_per_class.pdf"),
+        fig_with_download(plot_coact_combined(), filename="coact_combined.pdf"),
+    ])
+    return
+
+
+@app.cell
+def _(CNNPattern, enumerate_configs, fig_with_download, plt):
+    def plot_offset_distributions():
+        simple = [CNNPattern.HV_LINES, CNNPattern.DIAGONAL]
+        parallel = CNNPattern.PARALLEL_DIAGONAL
+
+        fig = plt.figure(figsize=(8, 6))
+        ax_hv   = fig.add_subplot(2, 2, 1)
+        ax_diag = fig.add_subplot(2, 2, 2)
+        ax_para = fig.add_subplot(2, 1, 2)
+
+        def _fill_ax(ax, pattern):
+            configs = enumerate_configs(pattern)
+            offsets = {0: [], 1: []}
+            for cfg in configs:
+                indices = sorted([r * 8 + c for r, c in cfg.primary + cfg.secondary])
+                for i in range(len(indices)):
+                    for j in range(i + 1, len(indices)):
+                        offsets[cfg.y].append(indices[j] - indices[i])
+
+            # Limit range as it is just empty
+            _xlim = (0, 60) if "PARALLEL" in pattern.name else (0, 20)
+            bins = range(0, _xlim[1] + 2)
+
+            ax.hist(offsets[0], bins=bins, alpha=0.6, color="steelblue", label="Class 0")
+            ax.hist(offsets[1], bins=bins, alpha=0.6, color="darkorange", label="Class 1")
+
+            ax.set_xlim(_xlim)
+            ax.set_title(pattern.type, fontsize=14)
+            ax.set_xlabel("Active feature offset", fontsize=12)
+            ax.set_ylabel("Offset Count", fontsize=12)
+
+            ax.tick_params(labelsize=12)
+            ax.legend(fontsize=12)
+
+        _fill_ax(ax_hv,   simple[0])
+        _fill_ax(ax_diag, simple[1])
+        _fill_ax(ax_para, parallel)
+
+        plt.tight_layout()
+        return fig
+
+    fig_with_download(plot_offset_distributions(), filename="offset_distributions.pdf")
     return
 
 

@@ -43,6 +43,7 @@ def _():
     import matplotlib.pyplot as plt
     import networkx as nx
     import numpy as np
+    import scipy.stats as stats
     from lightning.pytorch.callbacks.early_stopping import EarlyStopping
     from ptflops import get_model_complexity_info
     from torch_geometric.nn import GCNConv
@@ -97,6 +98,7 @@ def _():
         pl,
         plt,
         random,
+        stats,
         sys,
         torch,
         translate_cnn_dataset,
@@ -1786,7 +1788,6 @@ def _(config, mo):
             "RNN",
             "CNN (Spectral)",
             "CNN (Kamada)",
-            "CNN (No Translation)",
         ],
         label="Models to Evaluate",
     )
@@ -1854,7 +1855,7 @@ def _(config, mo):
     )
 
     ui_seeds = mo.ui.slider(
-        start=1, stop=10, step=1, value=1, label="Number of Seeds (Averaging)"
+        start=1, stop=10, step=1, value=10, label="Number of Seeds (Averaging)"
     )
     ui_force_retrain = mo.ui.checkbox(label="Force Retrain (Ignore Cache)")
 
@@ -3195,10 +3196,17 @@ def _(
     de_results = {}
 
     with mo.status.progress_bar(
-        total=_total_models, title="Data Efficiency Sweep", subtitle="0 models trained"
+        total=_total_models,
+        title="Data Efficiency Sweep",
+        subtitle="0 models trained",
     ) as _main_bar:
         for _model_name in ui_models.value:
-            de_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            de_results[_model_name] = {
+                "mean_acc": [],
+                "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
+            }
             _configs, _m_type = _get_configs(_model_name)
             _target_params = int(_configs[-1]) if _configs else 0
 
@@ -3289,6 +3297,8 @@ def _(
                     )
                 de_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
                 de_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                de_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                de_results[_model_name]["max_acc"].append(np.max(_seed_accs))
     return de_results, size_sweep_vals
 
 
@@ -3592,7 +3602,12 @@ def _(
         total=_total_models, title="Robustness Sweep", subtitle="0 models trained"
     ) as _main_bar:
         for _model_name in ui_models.value:
-            noise_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            noise_results[_model_name] = {
+                "mean_acc": [],
+                "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
+            }
             _configs, _m_type = _get_configs(_model_name)
             _target_params = int(_configs[-1]) if _configs else 0
 
@@ -3683,6 +3698,8 @@ def _(
                     )
                 noise_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
                 noise_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                noise_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                noise_results[_model_name]["max_acc"].append(np.max(_seed_accs))
     return noise_results, noise_sweep_vals
 
 
@@ -3816,8 +3833,18 @@ def _(
     ) as _main_bar:
         # 1. Dropout Sweep
         for _model_name in ui_models.value:
-            drop_results[_model_name] = {"mean_acc": [], "std_acc": []}
-            rewire_results[_model_name] = {"mean_acc": [], "std_acc": []}
+            drop_results[_model_name] = {
+                "mean_acc": [],
+                "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
+            }
+            rewire_results[_model_name] = {
+                "mean_acc": [],
+                "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
+            }
             _configs, _m_type = _get_configs(_model_name)
             _target_params = int(_configs[-1]) if _configs else 0
 
@@ -3900,6 +3927,8 @@ def _(
                     _main_bar.update(1)
                 drop_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
                 drop_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                drop_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                drop_results[_model_name]["max_acc"].append(np.max(_seed_accs))
 
         # 2. Rewire Sweep
         for _model_name in ui_models.value:
@@ -3985,6 +4014,8 @@ def _(
                     _main_bar.update(1)
                 rewire_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
                 rewire_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                rewire_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                rewire_results[_model_name]["max_acc"].append(np.max(_seed_accs))
     return drop_results, rewire_results, topo_sweep_vals
 
 
@@ -4581,6 +4612,180 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
+    ### 9.5 Stage Results
+    """)
+    return
+
+
+@app.cell
+def _(
+    TopologyRule,
+    generate_gcn_dataset,
+    mo,
+    np,
+    train_and_evaluate,
+    translate_cnn_dataset,
+    translate_gcn_dataset,
+    translate_mlp_example_dataset,
+    translate_rnn_dataset,
+    translate_transformer_dataset,
+    ui_alt_conv,
+    ui_batch_size,
+    ui_config_cnn,
+    ui_config_gcn,
+    ui_config_mlp,
+    ui_config_rnn,
+    ui_config_transformer,
+    ui_d,
+    ui_dropout,
+    ui_edge_dropout,
+    ui_edge_rewire,
+    ui_lr,
+    ui_max_epochs,
+    ui_min_epochs,
+    ui_models,
+    ui_noise,
+    ui_patience,
+    ui_seeds,
+    ui_test_size,
+    ui_train_split,
+    ui_val_split,
+    ui_wd,
+):
+    stage_rules = [
+        (
+            "Stage 1a\n(Alg. 7)",
+            TopologyRule.V3_ISOMORPHIC_CONTIGUOUS_VS_FRAGMENTED,
+        ),
+        ("Stage 1b\n(Alg. 8)", TopologyRule.V6_DIFF_TOPOLOGY_ASSORTATIVITY),
+        ("Stage 2\n(Alg. 9)", TopologyRule.V12_DYN_NEIGHBORHOOD_DENSITY),
+        ("Stage 3a\n(Alg. 10)", TopologyRule.V22_INFORMATION_BOTTLENECK),
+        ("Stage 3b\n(Alg. 1)", TopologyRule.V23_STOCHASTIC_SMURFING),
+    ]
+
+    def _get_stage_configs(_model_name):
+        if _model_name == "GCN":
+            return ui_config_gcn.value, "gcn"
+        if _model_name == "AltGCN":
+            return ui_config_gcn.value, "alt"
+        if _model_name == "MLP":
+            return ui_config_mlp.value, "mlp"
+        if _model_name == "Transformer":
+            return ui_config_transformer.value, "transformer"
+        if _model_name == "RNN":
+            return ui_config_rnn.value, "rnn"
+        if _model_name == "CNN (Spectral)":
+            return ui_config_cnn.value, "cnn_spectral"
+        if _model_name == "CNN (Kamada)":
+            return ui_config_cnn.value, "cnn_kamada"
+        if _model_name == "CNN (No Translation)":
+            return ui_config_cnn.value, "cnn_no_translation"
+        return [], None
+
+    _total_models = len(stage_rules) * ui_seeds.value * len(ui_models.value)
+    _models_done = 0
+
+    stage_results = {}
+
+    with mo.status.progress_bar(
+        total=_total_models,
+        title="Collecting Stage-by-Stage Results (Dataset Size: 4096)",
+    ) as _main_bar:
+        for _model_name in ui_models.value:
+            stage_results[_model_name] = {
+                "mean_acc": [],
+                "std_acc": [],
+                "min_acc": [],
+                "max_acc": [],
+            }
+            _configs, _m_type = _get_stage_configs(_model_name)
+            _target_params = int(_configs[-1]) if _configs else 0
+
+            for stage_name, rule in stage_rules:
+                _seed_accs = []
+                for _seed_idx in range(ui_seeds.value):
+                    _curr_seed = 42 + _seed_idx
+
+                    generate_gcn_dataset(
+                        rule=rule,
+                        num_samples=4096 + ui_test_size.value,
+                        save_path=f"data/_tmp_stage_{_curr_seed}.pt",
+                        noise_std=ui_noise.value,
+                        edge_dropout_prob=ui_edge_dropout.value,
+                        edge_rewire_prob=ui_edge_rewire.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                    )
+
+                    if _m_type in ["gcn", "alt"]:
+                        _data = translate_gcn_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_gcn_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "mlp":
+                        _data = translate_mlp_example_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_mlp_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "cnn_spectral":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_cnn_spectral_{_curr_seed}.pt",
+                            graphMode="spectral",
+                        )
+                    elif _m_type == "cnn_kamada":
+                        _data = translate_cnn_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_cnn_kamada_{_curr_seed}.pt",
+                            graphMode="kamada",
+                        )
+                    elif _m_type == "transformer":
+                        _data = translate_transformer_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_transformer_{_curr_seed}.pt",
+                        )
+                    elif _m_type == "rnn":
+                        _data = translate_rnn_dataset(
+                            f"data/_tmp_stage_{_curr_seed}.pt",
+                            f"data/_t_stage_rnn_{_curr_seed}.pt",
+                        )
+
+                    _, _, _test_acc = train_and_evaluate(
+                        dataset=_data,
+                        _target_params=_target_params,
+                        max_epochs=ui_max_epochs.value,
+                        min_epochs=ui_min_epochs.value,
+                        patience=ui_patience.value,
+                        lr=ui_lr.value,
+                        wd=ui_wd.value,
+                        train_split=ui_train_split.value,
+                        val_split=ui_val_split.value,
+                        test_size=ui_test_size.value,
+                        num_samples=4096,
+                        model_type=_m_type,
+                        alt_conv=ui_alt_conv.value,
+                        d=ui_d.value,
+                        seed=_curr_seed,
+                        dropout=ui_dropout.value,
+                        batch_size=ui_batch_size.value,
+                    )
+                    _seed_accs.append(_test_acc)
+                    _models_done += 1
+                    _main_bar.update(
+                        increment=1,
+                        subtitle=f"{_models_done}/{_total_models} models trained",
+                    )
+
+                stage_results[_model_name]["mean_acc"].append(np.mean(_seed_accs))
+                stage_results[_model_name]["std_acc"].append(np.std(_seed_accs))
+                stage_results[_model_name]["min_acc"].append(np.min(_seed_accs))
+                stage_results[_model_name]["max_acc"].append(np.max(_seed_accs))
+    return (stage_results,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     ### 10. Scalability (Vector Dimension Sweep)
     """)
     return
@@ -4799,142 +5004,7 @@ def _(dim_results, dim_sweep_vals, np, plt, ui_alt_conv):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 11. Poster Plots
-    """)
-    return
-
-
-@app.cell
-def _(
-    de_results,
-    dim_results,
-    dim_sweep_vals,
-    noise_results,
-    noise_sweep_vals,
-    np,
-    plt,
-    size_sweep_vals,
-    ui_alt_conv,
-):
-    with plt.rc_context(
-        {
-            "font.size": 18,
-            "axes.titlesize": 20,
-            "axes.labelsize": 20,
-            "xtick.labelsize": 16,
-            "ytick.labelsize": 16,
-            "legend.fontsize": 16,
-            "lines.markersize": 14,
-            "lines.linewidth": 3.5,
-        }
-    ):
-        _colors = {
-            "GCN": "purple",
-            "AltGCN": "teal",
-            "MLP": "gray",
-            "Transformer": "blue",
-            "RNN": "orange",
-            "CNN (Spectral)": "red",
-            "CNN (Kamada)": "darkred",
-            "CNN (No Translation)": "brown",
-        }
-
-        # DATA EFFICIENCY PLOT
-        _fig1, _ax1 = plt.subplots(1, 1, figsize=(12, 4.5))
-        _x_size = np.array(size_sweep_vals)
-
-        for _model_name, _res in de_results.items():
-            _mean = np.array(_res["mean_acc"])
-            _std = np.array(_res["std_acc"])
-            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
-            _color = _colors.get(_model_name, "black")
-            _ax1.plot(_x_size, _mean, marker="o", color=_color, label=_title)
-            _ax1.fill_between(
-                _x_size,
-                np.clip(_mean - _std, 0.0, 1.0),
-                np.clip(_mean + _std, 0.0, 1.0),
-                color=_color,
-                alpha=0.2,
-            )
-
-        _ax1.set_title("Data Efficiency: Accuracy")
-        _ax1.set_xlabel("Sample Size")
-        _ax1.set_ylabel("Test Accuracy")
-        _ax1.set_ylim(0, 1.05)
-        _ax1.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-        _ax1.legend(loc="lower right")
-        _ax1.grid(True, alpha=0.3)
-
-        _fig1.tight_layout()
-        _fig1.savefig("efficiency_plot.pdf", format="pdf", bbox_inches="tight")
-
-        # ROBUSTNESS PLOT
-        _fig2, _ax2 = plt.subplots(1, 1, figsize=(10, 4.5))
-        _x_noise = np.array(noise_sweep_vals)
-
-        for _model_name, _res in noise_results.items():
-            _mean = np.array(_res["mean_acc"])
-            _std = np.array(_res["std_acc"])
-            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
-            _color = _colors.get(_model_name, "black")
-            _ax2.plot(_x_noise, _mean, marker="o", color=_color, label=_title)
-            _ax2.fill_between(
-                _x_noise,
-                np.clip(_mean - _std, 0.0, 1.0),
-                np.clip(_mean + _std, 0.0, 1.0),
-                color=_color,
-                alpha=0.2,
-            )
-
-        _ax2.set_title("Robustness: Accuracy")
-        _ax2.set_xlabel("Noise Std")
-        _ax2.set_ylabel("Test Accuracy")
-        _ax2.set_ylim(0.0, 1.05)
-        _ax2.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-        _ax2.legend(loc="lower right")
-        _ax2.grid(True, alpha=0.3)
-
-        _fig2.tight_layout()
-        _fig2.savefig("robustness_plot.pdf", format="pdf", bbox_inches="tight")
-
-        # SCALABILITY PLOT
-        _fig3, _ax3 = plt.subplots(1, 1, figsize=(10, 4.5))
-        _x_dim = np.array(dim_sweep_vals)
-
-        for _model_name, _res in dim_results.items():
-            _mean = np.array(_res["mean_acc"])
-            _std = np.array(_res["std_acc"])
-            _title = ui_alt_conv.value if _model_name == "AltGCN" else _model_name
-            _color = _colors.get(_model_name, "black")
-            _ax3.plot(_x_dim, _mean, marker="o", color=_color, label=_title)
-            _ax3.fill_between(
-                _x_dim,
-                np.clip(_mean - _std, 0.0, 1.0),
-                np.clip(_mean + _std, 0.0, 1.0),
-                color=_color,
-                alpha=0.2,
-            )
-
-        _ax3.set_title("Scalability: Accuracy")
-        _ax3.set_xlabel("Vector Dimension (d)")
-        _ax3.set_ylabel("Test Accuracy")
-        _ax3.set_ylim(0.0, 1.05)
-        _ax3.set_xticks(dim_sweep_vals)
-        _ax3.axhline(0.5, color="r", linestyle="--", alpha=0.5, label="Random")
-        _ax3.legend(loc="lower right")
-        _ax3.grid(True, alpha=0.3)
-
-        _fig3.tight_layout()
-        _fig3.savefig("scalability_plot.pdf", format="pdf", bbox_inches="tight")
-
-    _fig1, _fig2, _fig3
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ### 12. FLOPs
+    ### 11. FLOPs
     """)
     return
 
@@ -5163,7 +5233,7 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 13. Research Paper Plots
+    ### 12. Research Paper Plots
     """)
     return
 
@@ -5180,7 +5250,10 @@ def _(
     plt,
     rewire_results,
     size_sweep_vals,
+    stage_results,
+    stats,
     topo_sweep_vals,
+    ui_seeds,
 ):
     with plt.rc_context(
         {
@@ -5189,7 +5262,7 @@ def _(
             "axes.titlesize": 10,
             "axes.labelsize": 10,
             "font.size": 10,
-            "legend.fontsize": 6,
+            "legend.fontsize": 8,
             "xtick.labelsize": 8,
             "ytick.labelsize": 8,
             "figure.figsize": (4, 3),
@@ -5226,6 +5299,10 @@ def _(
                 std = np.array(res["std_acc"])
                 color = colors[model_name]
 
+                _n_seeds = ui_seeds.value
+                _t_stat = stats.t.ppf(0.975, df=_n_seeds - 1)
+                _ci = _t_stat * (std / np.sqrt(_n_seeds))
+
                 if is_expressivity:
                     x = np.array(res["_configs"])
                 else:
@@ -5234,8 +5311,8 @@ def _(
                 ax.plot(x, mean, marker="o", color=color, label=model_name)
                 ax.fill_between(
                     x,
-                    np.clip(mean - std, 0.0, 1.0),
-                    np.clip(mean + std, 0.0, 1.0),
+                    np.clip(mean - _ci, 0.0, 1.0),
+                    np.clip(mean + _ci, 0.0, 1.0),
                     color=color,
                     alpha=0.2,
                 )
@@ -5248,7 +5325,7 @@ def _(
             ax.set_ylim(0, 1.05)
             ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
 
-            ax.legend(loc="lower right")
+            ax.legend(loc="lower right", ncol=2)
             ax.grid(True)
 
             fig.tight_layout()
@@ -5312,7 +5389,56 @@ def _(
             x_log=True,
         )
 
-    _fig1, _fig2, _fig3, _fig4, _fig5, _fig6
+        _fig_stages, _ax_stages = plt.subplots()
+
+        stages = [
+            "Stage 1a\n(Alg. 7)",
+            "Stage 1b\n(Alg. 8)",
+            "Stage 2\n(Alg. 9)",
+            "Stage 3\n(Alg. 10)",
+            "Stage 4\n(Alg. 1)",
+        ]
+        _x_stages = np.arange(len(stages))
+
+        for _model_name, _res in stage_results.items():
+            if _model_name not in colors:
+                continue
+
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _color = colors[_model_name]
+
+            _std = np.array(_res["std_acc"])
+            _n_seeds = ui_seeds.value
+            _t_stat = stats.t.ppf(0.975, df=_n_seeds - 1)
+            _ci = _t_stat * (_std / np.sqrt(_n_seeds))
+
+            _ax_stages.plot(
+                _x_stages, _mean, marker="o", color=_color, label=_model_name
+            )
+            _ax_stages.fill_between(
+                _x_stages,
+                np.clip(_mean - _ci, 0.0, 1.0),
+                np.clip(_mean + _ci, 0.0, 1.0),
+                color=_color,
+                alpha=0.2,
+            )
+
+        _ax_stages.set_xticks(_x_stages)
+        _ax_stages.set_xticklabels(stages)
+        _ax_stages.set_ylabel("Test Accuracy")
+        _ax_stages.set_ylim(0, 1.05)
+        _ax_stages.axhline(
+            0.5, color="black", linestyle="--", alpha=0.5, label="Random"
+        )
+
+        _ax_stages.legend(loc="lower right", ncol=2)
+        _ax_stages.grid(True)
+
+        _fig_stages.tight_layout()
+        _fig_stages.savefig("stage_evolution.pdf", format="pdf", bbox_inches="tight")
+
+    _fig1, _fig2, _fig3, _fig4, _fig5, _fig6, _fig_stages
     return (colors,)
 
 
@@ -5344,7 +5470,9 @@ def _(colors, expressivity_results, pd):
             data.append(
                 {
                     "Model": _model_name,
-                    "# of Trainable Parameters": f"{_p_int:,}",
+                    "# of Trainable Parameters": f"${_p_int:,}$".replace(",", r"\,")
+                    if _p_int >= 10000
+                    else f"${_p_int}$",
                     "_sort_params": _p_int,
                     "Test Accuracy (\%)": acc_str,
                     "Range (\%)": min_max_str,
@@ -5388,7 +5516,7 @@ def _(colors, expressivity_results, pd):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 14. Ablation Studies (Appendix)
+    ### 13. Ablation Studies (Appendix)
     """)
     return
 
@@ -5399,6 +5527,7 @@ def _(
     mo,
     np,
     plt,
+    stats,
     train_and_evaluate,
     translate_gcn_dataset,
     ui_alt_conv,
@@ -5661,6 +5790,9 @@ def _(
     for _ax, _res, _x_vals, _xlabel, _ylabel, _x_log in _plot_configs:
         _mean = np.array(_res["mean_acc"])
         _std = np.array(_res["std_acc"])
+        _n_seeds = ui_seeds.value
+        _t_stat = stats.t.ppf(0.975, df=_n_seeds - 1)
+        _ci = _t_stat * (_std / np.sqrt(_n_seeds))
         _x = np.array(_x_vals)
 
         _ax.plot(
@@ -5674,8 +5806,8 @@ def _(
         )
         _ax.fill_between(
             _x,
-            np.clip(_mean - _std, 0.0, 1.0),
-            np.clip(_mean + _std, 0.0, 1.0),
+            np.clip(_mean - _ci, 0.0, 1.0),
+            np.clip(_mean + _ci, 0.0, 1.0),
             color="purple",
             alpha=0.2,
         )
@@ -5704,6 +5836,467 @@ def _(
     _fig.tight_layout()
     _fig.savefig("ablation_studies_grid.pdf", format="pdf", bbox_inches="tight")
     _fig
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 14. Poster Plots
+    """)
+    return
+
+
+@app.cell
+def _(
+    de_results,
+    drop_results,
+    flops_results,
+    noise_results,
+    noise_sweep_vals,
+    np,
+    plt,
+    rewire_results,
+    size_sweep_vals,
+    stats,
+    topo_sweep_vals,
+    ui_seeds,
+):
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "font.size": 22,
+            "axes.titlesize": 24,
+            "axes.labelsize": 24,
+            "xtick.labelsize": 20,
+            "ytick.labelsize": 20,
+            "legend.handlelength": 3.5,
+            "legend.fontsize": 18,
+            "lines.markersize": 14,
+            "lines.linewidth": 4.0,
+            "grid.alpha": 0.3,
+        }
+    ):
+        _colors = {
+            "GCN": "purple",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Kamada)": "darkred",
+            "CNN (Spectral)": "red",
+        }
+
+        def plot_poster_pdf(
+            results_dict,
+            title,
+            xlabel,
+            ylabel,
+            filename,
+            global_sweep_vals=None,
+            is_expressivity=False,
+            x_log=False,
+            figsize=(18, 6),
+        ):
+            fig, ax = plt.subplots(figsize=figsize)
+
+            for model_name, res in results_dict.items():
+                if model_name not in _colors:
+                    continue
+
+                mean = np.array(res["mean_acc"])
+                std = np.array(res["std_acc"])
+                color = _colors[model_name]
+
+                _n_seeds = ui_seeds.value
+                _t_stat = stats.t.ppf(0.975, df=_n_seeds - 1)
+                _ci = _t_stat * (std / np.sqrt(_n_seeds))
+
+                if is_expressivity:
+                    x = np.array(res["_configs"])
+                else:
+                    x = np.array(global_sweep_vals)
+
+                ax.plot(x, mean, marker="o", color=color, label=model_name)
+                ax.fill_between(
+                    x,
+                    np.clip(mean - _ci, 0.0, 1.0),
+                    np.clip(mean + _ci, 0.0, 1.0),
+                    color=color,
+                    alpha=0.2,
+                )
+
+            if x_log:
+                ax.set_xscale("log")
+
+            ax.set_title(title)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(0, 1.05)
+            ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
+
+            ax.legend(loc="lower right", ncol=2)
+            ax.grid(True)
+
+            fig.tight_layout()
+            fig.savefig(filename, format="pdf", bbox_inches="tight")
+            return fig
+
+        # 1. FPO Plot (Computations)
+        _fig_fpo = plot_poster_pdf(
+            flops_results,
+            "Computational Efficiency",
+            "Forward-Pass FPOs",
+            "Test Accuracy",
+            "poster_fpo.pdf",
+            is_expressivity=True,
+            x_log=True,
+        )
+
+        # 2. Data Efficiency
+        _fig_de = plot_poster_pdf(
+            de_results,
+            "Data Efficiency",
+            "Sample Size",
+            "Test Accuracy",
+            "poster_data_efficiency.pdf",
+            global_sweep_vals=size_sweep_vals,
+            x_log=True,
+        )
+
+        # 3. Feature Noise
+        _fig_noise = plot_poster_pdf(
+            noise_results,
+            "Feature Noise Robustness",
+            "Feature Noise $\sigma$",
+            "Test Accuracy",
+            "poster_feature_noise.pdf",
+            global_sweep_vals=noise_sweep_vals,
+            figsize=(18, 6),
+        )
+
+        # 4. GCN Topology Ablation (Dropout vs Rewire)
+        _fig_topo, _ax_topo = plt.subplots(figsize=(18, 6))
+
+        # Dropout
+        if "GCN" in drop_results:
+            d_res = drop_results["GCN"]
+            d_mean = np.array(d_res["mean_acc"])
+            d_std = np.array(d_res["std_acc"])
+            _ax_topo.plot(
+                topo_sweep_vals,
+                d_mean,
+                marker="o",
+                color="purple",
+                label="Edge Dropout",
+                linestyle="-",
+            )
+            _ax_topo.fill_between(
+                topo_sweep_vals,
+                np.clip(d_mean - d_std, 0.0, 1.0),
+                np.clip(d_mean + d_std, 0.0, 1.0),
+                color="purple",
+                alpha=0.2,
+            )
+
+        # Rewire
+        if "GCN" in rewire_results:
+            r_res = rewire_results["GCN"]
+            r_mean = np.array(r_res["mean_acc"])
+            r_std = np.array(r_res["std_acc"])
+            _ax_topo.plot(
+                topo_sweep_vals,
+                r_mean,
+                marker="s",
+                color="darkmagenta",
+                label="Edge Rewiring",
+                linestyle="--",
+            )
+            _ax_topo.fill_between(
+                topo_sweep_vals,
+                np.clip(r_mean - r_std, 0.0, 1.0),
+                np.clip(r_mean + r_std, 0.0, 1.0),
+                color="darkmagenta",
+                alpha=0.2,
+            )
+
+        _ax_topo.set_title("GCN Topological Robustness")
+        _ax_topo.set_xlabel("Probability")
+        _ax_topo.set_ylabel("Test Accuracy")
+        _ax_topo.set_ylim(0, 1.05)
+        _ax_topo.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
+        _ax_topo.legend(loc="lower right")
+        _ax_topo.grid(True)
+        _fig_topo.tight_layout()
+        _fig_topo.savefig("poster_topology.pdf", format="pdf", bbox_inches="tight")
+
+    _fig_fpo, _fig_de, _fig_noise, _fig_topo
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 15. Presentation Plots
+    """)
+    return
+
+
+@app.cell
+def _(
+    de_results,
+    drop_results,
+    flops_results,
+    np,
+    plt,
+    rewire_results,
+    size_sweep_vals,
+    stats,
+    topo_sweep_vals,
+    ui_seeds,
+):
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "axes.titlesize": 18,
+            "axes.labelsize": 18,
+            "font.size": 16,
+            "legend.fontsize": 14,
+            "xtick.labelsize": 14,
+            "ytick.labelsize": 14,
+            "figure.figsize": (14, 7),
+            "lines.linewidth": 3.5,
+            "lines.markersize": 8,
+            "grid.alpha": 0.3,
+        }
+    ):
+        _colors = {
+            "GCN": "purple",
+            "MLP": "gray",
+            "Transformer": "blue",
+            "RNN": "orange",
+            "CNN (Kamada)": "darkred",
+            "CNN (Spectral)": "red",
+        }
+
+        def plot_presentation_pdf(
+            results_dict,
+            xlabel,
+            ylabel,
+            filename,
+            global_sweep_vals=None,
+            is_expressivity=False,
+            x_log=False,
+            figsize=(8, 5),
+        ):
+            fig, ax = plt.subplots(figsize=figsize)
+
+            for model_name, res in results_dict.items():
+                if model_name not in _colors:
+                    continue
+
+                mean = np.array(res["mean_acc"])
+                std = np.array(res["std_acc"])
+                color = _colors[model_name]
+
+                _n_seeds = ui_seeds.value
+                _t_stat = stats.t.ppf(0.975, df=_n_seeds - 1)
+                _ci = _t_stat * (std / np.sqrt(_n_seeds))
+
+                if is_expressivity:
+                    x = np.array(res["_configs"])
+                else:
+                    x = np.array(global_sweep_vals)
+
+                ax.plot(x, mean, marker="o", color=color, label=model_name)
+                ax.fill_between(
+                    x,
+                    np.clip(mean - _ci, 0.0, 1.0),
+                    np.clip(mean + _ci, 0.0, 1.0),
+                    color=color,
+                    alpha=0.2,
+                )
+
+            if x_log:
+                ax.set_xscale("log")
+
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(0, 1.05)
+            ax.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
+
+            ax.legend(loc="lower right", ncol=2)
+            ax.grid(True)
+
+            fig.tight_layout()
+            fig.savefig(filename, format="pdf", bbox_inches="tight")
+            return fig
+
+        # 1. Computational Efficiency
+        _fig_fpo = plot_presentation_pdf(
+            flops_results,
+            "Forward-Pass FPOs",
+            "Test Accuracy",
+            "presentation_computational_efficiency.pdf",
+            is_expressivity=True,
+            x_log=True,
+        )
+
+        # 2. Data Efficiency
+        _fig_de = plot_presentation_pdf(
+            de_results,
+            "Sample Size",
+            "Test Accuracy",
+            "presentation_data_efficiency.pdf",
+            global_sweep_vals=size_sweep_vals,
+            x_log=True,
+        )
+
+        # 3. Edge Robustness (Vertically Stacked)
+        _fig_topo, (_ax_drop, _ax_rewire) = plt.subplots(2, 1, figsize=(8.5, 6.5))
+
+        for _model_name, _res in drop_results.items():
+            if _model_name not in _colors:
+                continue
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _c = _colors[_model_name]
+            _n_seeds = ui_seeds.value
+            _ci = stats.t.ppf(0.975, df=_n_seeds - 1) * (_std / np.sqrt(_n_seeds))
+            _ax_drop.plot(
+                topo_sweep_vals, _mean, marker="o", color=_c, label=_model_name
+            )
+            _ax_drop.fill_between(
+                topo_sweep_vals,
+                np.clip(_mean - _ci, 0.0, 1.0),
+                np.clip(_mean + _ci, 0.0, 1.0),
+                color=_c,
+                alpha=0.2,
+            )
+
+        for _model_name, _res in rewire_results.items():
+            if _model_name not in _colors:
+                continue
+            _mean = np.array(_res["mean_acc"])
+            _std = np.array(_res["std_acc"])
+            _c = _colors[_model_name]
+            _n_seeds = ui_seeds.value
+            _ci = stats.t.ppf(0.975, df=_n_seeds - 1) * (_std / np.sqrt(_n_seeds))
+            _ax_rewire.plot(
+                topo_sweep_vals, _mean, marker="o", color=_c, label=_model_name
+            )
+            _ax_rewire.fill_between(
+                topo_sweep_vals,
+                np.clip(_mean - _ci, 0.0, 1.0),
+                np.clip(_mean + _ci, 0.0, 1.0),
+                color=_c,
+                alpha=0.2,
+            )
+
+        _ax_drop.set_title("Edge Dropout")
+        _ax_drop.set_xlabel("Probability")
+        _ax_drop.set_ylabel("Test Accuracy")
+        _ax_drop.set_ylim(0, 1.05)
+        _ax_drop.axhline(0.5, color="black", linestyle="--", alpha=0.5, label="Random")
+        _ax_drop.grid(True)
+
+        _ax_rewire.set_title("Edge Rewiring")
+        _ax_rewire.set_xlabel("Probability")
+        _ax_rewire.set_ylabel("Test Accuracy")
+        _ax_rewire.set_ylim(0, 1.05)
+        _ax_rewire.axhline(
+            0.5, color="black", linestyle="--", alpha=0.5, label="Random"
+        )
+        _ax_rewire.grid(True)
+
+        _handles, _labels = _ax_drop.get_legend_handles_labels()
+        _by_label = dict(zip(_labels, _handles))
+        _fig_topo.legend(
+            _by_label.values(),
+            _by_label.keys(),
+            loc="center left",
+            bbox_to_anchor=(0.85, 0.5),
+            ncol=1,
+        )
+
+        _fig_topo.tight_layout(rect=[0, 0, 0.85, 1.0], h_pad=1.0)
+        _fig_topo.savefig(
+            "presentation_edge_robustness.pdf", format="pdf", bbox_inches="tight"
+        )
+
+    _fig_fpo, _fig_de, _fig_topo
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 16. Results Backup
+    """)
+    return
+
+
+@app.cell
+def _(
+    de_results,
+    drop_results,
+    expressivity_results,
+    flops_results,
+    noise_results,
+    noise_sweep_vals,
+    plt,
+    rewire_results,
+    size_sweep_vals,
+    stage_results,
+    topo_sweep_vals,
+    ui_seeds,
+):
+    import pickle
+
+    _export_data = {
+        "de_results": de_results,
+        "drop_results": drop_results,
+        "expressivity_results": expressivity_results,
+        "flops_results": flops_results,
+        "noise_results": noise_results,
+        "noise_sweep_vals": noise_sweep_vals,
+        "rewire_results": rewire_results,
+        "size_sweep_vals": size_sweep_vals,
+        "stage_results": stage_results,
+        "topo_sweep_vals": topo_sweep_vals,
+        "n_seeds": ui_seeds.value,
+    }
+
+    _figures_data = {}
+    for _i in plt.get_fignums():
+        _fig = plt.figure(_i)
+        _fig_data = {}
+        for _ax_idx, _ax in enumerate(_fig.axes):
+            _ax_data = {"lines": [], "collections": []}
+            for _line in _ax.lines:
+                _ax_data["lines"].append(
+                    {
+                        "label": _line.get_label(),
+                        "x": _line.get_xdata(),
+                        "y": _line.get_ydata(),
+                        "color": _line.get_color(),
+                    }
+                )
+            for _poly in _ax.collections:
+                _ax_data["collections"].append(
+                    {
+                        "paths": [_p.vertices for _p in _poly.get_paths()],
+                        "facecolor": _poly.get_facecolor(),
+                    }
+                )
+            _fig_data[f"ax_{_ax_idx}"] = _ax_data
+        _figures_data[f"fig_{_i}"] = _fig_data
+
+    _export_data["rescued_figure_data"] = _figures_data
+
+    with open("exported_experiment_data.pkl", "wb") as _f:
+        pickle.dump(_export_data, _f)
+
+    print("Data successfully exported to exported_experiment_data.pkl!")
     return
 
 
